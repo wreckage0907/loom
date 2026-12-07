@@ -1,6 +1,6 @@
 # AGENTS.md — loom
 
-Rust CLI that owns design systems in a global store (`~/.loom/`) and gates HTML/CSS artifacts against them. User docs: `README.md` (landing page) and `docs/` (reference). Agent skills: `skills/`.
+Rust CLI that owns design systems in a global store (`~/.loom/`) and gates HTML/CSS artifacts against them. User docs: `README.md` (landing page) and `docs/` (reference, published to the GitHub wiki). Agent skills: `skills/`.
 
 ## Commands
 ```bash
@@ -49,8 +49,9 @@ When you add pure logic, add a property for its invariant. When a function guard
 - Tests: integration tests use the `Workspace` helper in `tests/cli_integration.rs` (isolated `LOOM_HOME` + cwd). Never read or write the real `~/.loom` from tests. Property tests use the shared `config()` in `tests/properties.rs` and never a random seed.
 - A behaviour change needs an integration test. Pure logic gets unit tests in its `src/core` module.
 - A new or changed flag or command needs matching updates to `docs/commands.md` and `skills/loom/SKILL.md`. User-visible changes get a line in `CHANGELOG.md` under `Unreleased`.
+- `docs/` is the source of the GitHub wiki. `.github/workflows/wiki.yml` renders it with `scripts/docs-to-wiki.sh` and republishes it on every push to `main`. Never edit the wiki by hand. A new docs page needs an entry in that script's page list, or the render fails.
 - Don't add runtime dependencies on network or external tools in tests. `agent-browser` is optional and reported by `loom doctor`.
-- Git: branch per change (`feat/…`, `fix/…`, `chore/…`), conventional commits (enforced by `scripts/commit-msg.sh`), PR into `main`. A PR may stack on another open PR; say so in its body. Never push to `main` directly or force-push shared branches.
+- Git: branch per change (`feat/…`, `fix/…`, `chore/…`), conventional commits (enforced by `scripts/commit-msg.sh`), PR into `main`. The `main` ruleset requires every CI check and a code-owner review (`.github/CODEOWNERS`); only the owner can bypass it, and only through a PR. A PR may stack on another open PR; say so in its body. Never push to `main` directly or force-push shared branches.
 - Don't commit anything from `~/.loom`, or the local-only paths in `.gitignore` (`plans/`, `PLAN.md`, `reports/`, `research_notes/`, `.lavish/`).
 
 ## Backlog
