@@ -1,0 +1,23 @@
+# Changelog
+
+All notable changes to loom. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [SemVer](https://semver.org/) (pre-1.0: minor bumps may change the JSON contract).
+
+## [Unreleased]
+
+## [0.1.0] - 2026-12-07
+
+The first public release.
+
+### Added
+- **A global store.** Design systems, artifacts and project bindings live under `~/.loom` (or `$LOOM_HOME`). `loom use` binds a directory by path, so nothing is written into your repos.
+- **Design systems.** `loom init` writes a starter system. `loom extract` harvests a live site (light and dark, through the optional `agent-browser`), a codebase, a token file or a saved harvest into one canonical `tokens.css`. `loom import` copies an existing token directory or file. `loom diff` shows what moved before a re-extract overwrites anything.
+- **Style guides and galleries.** `loom open` renders a system's palette, type, spacing, radii and components with a light/dark toggle and a PASS/FAIL badge. `loom gallery` puts candidate systems side by side.
+- **Component recipes.** A system can ship `components/` (`components.yaml` plus `<name>.css` and `<name>.html`) built only from its tokens. `loom component` prints them and every new artboard inlines them.
+- **Artifacts.** `loom new <kind> <name>` scaffolds artboards, docs (rendered from markdown), diagrams and other pages, each filed under its project with an optional system in a YAML sidecar. `loom list` prints them by kind or project.
+- **A strict gate.** `loom check` traces every colour and length to a token, an alpha blend of one, or a declared gap echoed in a visible legend, and runs YAML Do/Don't rules in the same pass. `oklch()` and `oklab()` are understood.
+- **A terminal menu.** Bare `loom` opens a two-pane artifact menu with categories and counts on the left and artifacts grouped by kind or project on the right. `/` fuzzy-searches, `e` expands a row and `Enter` opens the page in the browser.
+- **An agent contract.** Every command takes `--json`, failures share one `{ok:false,error:{kind,exitCode,message,fix}}` envelope, and exit codes 0–4 mean the same thing everywhere. `loom context --json` hands an agent the tokens, rules and recipes in one call, and `loom doctor` checks the setup.
+- **One agent skill.** `skills/loom` covers design systems, artboards, docs, diagrams and other pages, with extraction recipes, critique rubrics and a complete example artboard.
+
+[Unreleased]: https://github.com/wreckage0907/loom/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/wreckage0907/loom/releases/tag/v0.1.0

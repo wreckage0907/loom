@@ -1,0 +1,9 @@
+# Locked so every agent and every machine formats the same way.
+# Only stable rustfmt keys. Defaults are repeated on purpose.
+edition = "2021"
+newline_style = "Unix"
+max_width = 100
+use_field_init_shorthand = true
+use_try_shorthand = true
+reorder_imports = true
+reorder_modules = true

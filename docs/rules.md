@@ -1,0 +1,63 @@
+# YAML rules and the gate
+
+## YAML rules
+
+Both global and per-system config are YAML. loom ships one builtin deterministic rule: every `/* gap: ... */` value must appear in the visible legend.
+
+```yaml
+# ~/.loom/loom.yaml
+version: 1
+viewer:
+  default: browser              # browser | ask
+check:
+  mode: strict                  # strict | lenient
+  root_em_px: 16
+bindings:
+  /Users/you/projects/penny: penny
+rules:
+  do:
+    - id: plain-html-zero-build
+      text: "Single-file plain HTML with inline CSS and inline SVG; no external CDNs."
+      enforce: { kind: forbid_pattern, scope: html, pattern: "<script[^>]+src=|cdn\\.tailwindcss|unpkg\\.com" }
+  dont:
+    - id: no-unbounded-flex-overflow
+      text: "Never omit min-width: 0 on grid/flex children with truncating rows."
+```
+
+A per-system `~/.loom/systems/<slug>/loom.yaml` adds rules and can disable inherited ones by id:
+
+```yaml
+version: 1
+slug: penny
+name: Penny Personal Finance
+source:
+  type: import
+  origin: ~/.design-studio/penny
+rules:
+  disable: []
+  do:
+    - id: tabular-figures
+      text: "font-variant-numeric: tabular-nums on all currency amounts."
+      enforce: { kind: require_css_value, prop: font-variant-numeric, pattern: "tabular-nums" }
+  dont:
+    - id: no-status-rainbow
+      text: "Don't invent status badge colors; use existing ink and surface tokens."
+      enforce: { kind: max_gaps, colors: 2, lengths: 4 }
+```
+
+- **Deterministic rules** have `enforce:` and run inside `loom check`: `forbid_pattern`, `require_pattern`, `require_css_prop`, `require_css_value`, `forbid_css_prop`, `max_gaps`, `require_legend_sync`.
+- **Guidance rules** have no `enforce:`; they enter `loom context` before HTML is written and appear in `check --json` as `guidanceChecklist` for critic review.
+- **Merge order:** builtin → global → system. Same `id` overrides per field; `disable: [id]` suppresses; duplicate ids within a layer are a config error.
+
+## The gate: `loom check`
+
+`loom check <file> --json` parses `<style>` blocks, `style=""` attributes, and SVG `fill`/`stroke`, then checks every color and length against the system's pools:
+
+- prefix-agnostic value pools (any `--*` token counts, not just `--color-*`);
+- local custom-property definitions and `var()` fallbacks;
+- undefined `var(--missing)` references;
+- legend cross-check for `/* gap: ... */` values;
+- structural zeros and `COLOR_SKIP_PROPS` (`font-family`, `content`, animation names);
+- the merged YAML rules.
+
+A value passes if it traces to a token, is an alpha blend of a token color, or is gap-declared with a matching legend entry. `--lenient` preserves legacy behavior (zeros pass, local definitions trusted, no legend requirement). Exit `0` means clean.

@@ -1,0 +1,35 @@
+{
+  "meta": {
+    "url": "https://wallet.example.com/dashboard",
+    "title": "Wallet — Dashboard",
+    "viewport": "1280x720",
+    "colorScheme": "normal",
+    "elements": 420,
+    "tags": { "button": 12, "a": 18, "input": 4, "h1": 1, "h2": 3 },
+    "harvestedAt": "2026-02-13T10:00:00.000Z"
+  },
+  "colors": [
+    ["rgb(99, 91, 255)", 87],
+    ["rgb(18, 18, 24)", 210],
+    ["rgb(255, 255, 255)", 160],
+    ["rgb(240, 241, 245)", 74],
+    ["rgb(0, 0, 0)", 95],
+    ["rgba(0, 0, 0, 0.08)", 31]
+  ],
+  "fonts": [
+    ["Inter, system-ui", 210],
+    ["ui-monospace, monospace", 14]
+  ],
+  "fontSizes": [
+    ["14px", 96], ["16px", 120], ["20px", 30], ["28px", 6], ["12px", 44]
+  ],
+  "fontWeights": [["400", 260], ["600", 40]],
+  "radii": [["8px", 45], ["16px", 12]],
+  "spacing": [
+    ["4px", 60], ["8px", 110], ["16px", 90], ["24px", 30], ["32px", 12]
+  ],
+  "shadows": [
+    ["rgba(0, 0, 0, 0.15) 0px 4px 12px", 7]
+  ],
+  "motions": [["0.2s", 12]]
+}

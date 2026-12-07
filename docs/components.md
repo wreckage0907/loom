@@ -1,0 +1,28 @@
+# Components — reuse the real parts
+
+Tokens say what values exist; components say what the system is built from. A system can ship **component recipes**: plain HTML/CSS copies of its real components (taken from the component library's source, never invented), built only from its tokens. Artifacts reuse them instead of rebuilding a button every time, and application code uses the real component the recipe names.
+
+```yaml
+# ~/.loom/systems/<slug>/components/components.yaml
+version: 1
+prefix: fui                        # class prefix the recipes use
+canvas: --surface-base             # token painted behind specimens in the style guide
+source: { package: frappe-ui, repo: https://github.com/frappe/frappe-ui, ref: c19e3c3 }
+components:
+  - name: button                   # → button.css + button.html
+    title: Button
+    summary: "Use for every clickable action. Pick the variant by emphasis."  # first sentence = the rule
+    source: src/components/Button/Button.vue
+    import: "import { Button } from 'frappe-ui'"
+    code: '<Button variant="solid" theme="gray">Save</Button>'
+    root: fui-button
+    variants: [solid, subtle, outline, ghost]
+    sizes: [sm, md, lg, xl, 2xl]
+    states: [hover, active, focus, disabled, loading]
+    notes: ["Use theme red only for destructive actions."]
+```
+
+- **Recipe CSS** uses only `var(--token)` values. Interactive states are written twice, as the pseudo-class and as a frozen `is-` class (`.fui-button:hover, .fui-button.is-hover`), so specimens can show every state at once.
+- **Specimen HTML** is a fragment with no `<style>` or `style=""`. It may group examples with `loom-specimen-row` / `loom-specimen-label`, which the style guide styles.
+- **Where they show up:** `loom context` lists them (name, rule, root class, real import), with no file bodies. `loom component <name>` prints one recipe. `loom new` puts the bundle in every artboard. The style guide renders each specimen in place of the generic preview. `loom show` and `loom doctor` gate every recipe with `loom check`.
+- Components are optional: a system captured from a live site can stay tokens-only.

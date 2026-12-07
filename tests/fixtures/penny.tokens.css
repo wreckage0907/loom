@@ -1,0 +1,94 @@
+/* Penny design system — tokens.css
+   Source of truth. Values copied verbatim from:
+   - android/app/src/main/java/com/penny/app/core/AppRoutes.kt (object PennyColors, ARGB)
+   - android/app/src/main/java/com/penny/app/ui/PennyTheme.kt (PennyPalette → Material 3 roles)
+   - android/app/src/main/java/com/penny/app/ui/*.kt (de-facto observed usage)
+   Unit assumption: 1 dp ≈ 1 px (documented in PROVENANCE.md). */
+
+:root {
+  /* ---- Brand palette (consts/app_colours.dart, verbatim) ---- */
+  --color-text: #35333a;            /* PennyColors.TEXT — default ink, onBackground/onSurface */
+  --color-bg: #f9f5f2;              /* PennyColors.BACKGROUND — app background, surface, onPrimary ink */
+  --color-card: #e4c7c3;            /* PennyColors.CARD — secondaryContainer, tiles, bot chat bubbles */
+  --color-primary: #a35555;         /* PennyColors.BUTTON — primary actions, links, user chat bubbles */
+
+  /* ---- Course path (CourseScreens.kt) ---- */
+  --color-path: #8c4a4a;            /* PATH_COLOR — course progress line */
+  --color-path-fill: #e7cece;       /* CIRCLE_FILL — course lesson circles */
+
+  /* ---- Semantic / chart colors (Material legacy, verbatim) ---- */
+  --color-essential: #2196f3;       /* Colors.blue — 50/30/20 "essentials" split */
+  --color-want: #f44336;            /* Colors.red — "wants" split, expenses, error, wrong answer */
+  --color-positive: #4caf50;        /* Colors.green — "savings" split, income, success, correct */
+  --color-warning: #ff9800;         /* Colors.orange — warning toasts */
+
+  /* ---- Feedback option states (PracticeScreens.kt) ---- */
+  --color-correct-bg: #c8e6c9;      /* green.shade100 — correct-option background */
+  --color-wrong-bg: #ffcdd2;        /* red.shade100 — wrong-option background */
+
+  /* ---- Neutrals (verbatim) ---- */
+  --color-neutral-border: #e0e0e0;  /* grey.shade300 — neutral option border, placeholder avatar */
+  --color-neutral-icon: #757575;    /* grey.shade600 — onboarding camera icon */
+  --color-code-bg: #eeeeee;         /* grey.shade200 — markdown code blocks */
+  --color-white: #ffffff;           /* raw Color.White — stock search bar */
+  --color-black: #000000;           /* raw Color.Black — SwitchLink prefix, scrim base */
+
+  /* ---- Alpha composites (verbatim Color.copy(alpha=)) ---- */
+  --color-code-text: rgba(0, 0, 0, 0.87);   /* Color(0xDD000000) — markdown code ink */
+  --color-divider: rgba(0, 0, 0, 0.12);      /* Color.Black.copy(0.12f) — course dividers */
+  --color-overlay: rgba(0, 0, 0, 0.38);      /* Color.Black.copy(0.38f) — chat input bar scrim */
+  --color-muted-text: rgba(53, 51, 58, 0.7); /* text.copy(0.7f) — quotes, InfoItem labels */
+
+  /* ---- Type scale (de-facto observed; family = platform default Roboto/system) ----
+     Format: --type-<step>: <size>; weight & line-height in the comment.
+     Values must be usable CSS (see extraction.md). */
+  --type-title: 36px;               /* weight 700 (Bold) — AuthPage title */
+  --type-h1: 28px;                   /* weight 700 — markdown h1, GridTile titles (600), stock price */
+  --type-h2: 24px;                   /* weight 700 — markdown h2, section titles */
+  --type-h3: 20px;                   /* weight 700 — markdown h3, PrimaryButton label (no weight set) */
+  --type-body-strong: 18px;          /* weight 500 — ModuleRow, WideButton, holdings text (500/600/700 all observed) */
+  --type-body: 16px;                 /* weight 400, line-height 1.5 — body & paragraph (lesson_page.dart) */
+  --type-secondary: 14px;            /* weight 400 — InfoItem labels, markdown code */
+  --type-caption: 12px;               /* weight 700 — chat bot name ("Gemini") */
+  --type-tiny: 10px;                  /* weight 400 — smallest observed (1 use) */
+  --type-code: 14px;                  /* monospace family — FontFamily.Monospace over --color-code-bg */
+
+  /* ---- Spacing scale (de-facto: counted from ui/*.kt .dp usage, not idealized) ---- */
+  --space-1: 3px;
+  --space-2: 4px;
+  --space-3: 5px;
+  --space-4: 6px;
+  --space-5: 8px;
+  --space-6: 10px;
+  --space-7: 12px;
+  --space-8: 14px;
+  --space-9: 15px;
+  --space-10: 16px;
+  --space-11: 20px;
+  --space-12: 26px;
+  --space-13: 28px;
+  --space-14: 40px;
+  --border-hairline: 1px;            /* option borders, picker outline */
+  --border-thin: 2px;                /* HorizontalDivider thickness */
+
+  /* ---- Radii (RoundedCornerShape values, verbatim) ---- */
+  --radius-xs: 4px;                  /* rare small corner */
+  --radius-bar: 6px;                 /* FlexBars segments */
+  --radius-option: 8px;               /* MCQ option buttons */
+  --radius-control: 12px;            /* WideButton, ModuleRow, course cards */
+  --radius-card: 16px;               /* DashCard, chat bubbles */
+  --radius-tile: 20px;               /* GridTile, course cards, sheet top corners */
+  --radius-pill: 34px;               /* PrimaryButton, Picker */
+  --radius-pill-lg: 35px;            /* chat input bar */
+  --radius-circle: 50%;              /* CircleShape — avatars, pie ring */
+
+  /* ---- Elevation (Compose dp, verbatim; CSS values are approximations) ---- */
+  --elevation-1dp: 0 1px 2px rgba(53, 51, 58, 0.08);   /* CardDefaults 1.dp, 1.5.dp */
+  --elevation-3dp: 0 4px 8px rgba(53, 51, 58, 0.12);    /* ModuleRow shadow(3.dp), DashCard 3.dp */
+  --elevation-4dp: 0 6px 12px rgba(53, 51, 58, 0.14);   /* ToastHost shadow(4.dp) */
+  --elevation-10dp: 0 12px 24px rgba(53, 51, 58, 0.18); /* GridTile cardElevation(10.dp) */
+
+  /* ---- Motion ---- */
+  /* None declared in the app: no tween/animate* usage in ui/*.kt.
+     Material 3 default transitions apply. System is silent on motion. */
+}

@@ -1,0 +1,40 @@
+# Storage — `~/.loom/`
+
+```text
+~/.loom/
+├── loom.yaml                      # global SOT: viewer defaults, check mode,
+│                                  #   global Do/Don't rules, repo → system bindings
+├── cache/harvests/                # saved agent-browser harvest JSON
+├── cache/gallery/                 # generated comparison pages
+├── artifacts/<kind>/              # kind ∈ artboard | doc | diagram | other
+│   ├── <name>.html                #   the page
+│   └── <name>.yaml                #   its sidecar (below)
+└── systems/<slug>/
+    ├── loom.yaml                  # system SOT: metadata, provenance, rules
+    ├── tokens.css                 # canonical custom properties (light + dark)
+    ├── tokens.json                # machine index (values, categories, frequencies)
+    ├── style-guide.html           # rendered style guide
+    ├── components/                # optional component recipes (see below)
+    │   ├── components.yaml        #   manifest: name, rule, real import, variants…
+    │   ├── <name>.css             #   recipe CSS, token values only
+    │   └── <name>.html            #   specimen: every variant × size × state
+    ├── screenshot.png             # provenance capture from extract
+    ├── artifacts/<name>.html      # legacy artboards (listed in place; new ones go to artifacts/artboard/)
+    ├── critic/                    # adversarial debate briefs + verdicts
+    └── evaluations/               # rubric scorecards
+```
+
+System resolution: `--system <slug>` → `LOOM_SYSTEM` env → longest-prefix match of `$PWD` against `bindings` in `~/.loom/loom.yaml`. Set `LOOM_HOME` to move the whole store (used by tests and CI).
+
+## Artifact sidecar
+
+`loom new` writes the sidecar. Unknown keys are rejected.
+
+```yaml
+title: Checkout, three states     # required, one line, at most 200 characters
+kind: artboard                    # required: artboard | doc | diagram | other (must match the directory)
+label: moodboard                  # required for `other`, rejected for every other kind; 1-40 characters
+project: /Users/me/work/shop      # optional absolute path: the project the artifact was made for
+system: penny                     # optional: `loom check` gates the page against this system
+created: 2026-12-07T10:00:00Z     # required, RFC 3339
+```

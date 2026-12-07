@@ -1,0 +1,1053 @@
+//! End-to-end CLI tests against the real compiled `loom` binary.
+//!
+//! Every test gets an isolated `LOOM_HOME` and working directory so nothing
+//! touches the developer's real `~/.loom` store.
+
+// Test helpers fail loudly by design; the no-panic lints guard shipped code.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use assert_cmd::Command;
+use serde_json::Value;
+use tempfile::TempDir;
+
+struct Workspace {
+    home: TempDir,
+    work: TempDir,
+}
+
+impl Workspace {
+    fn new() -> Self {
+        Self {
+            home: tempfile::tempdir().expect("home tempdir"),
+            work: tempfile::tempdir().expect("work tempdir"),
+        }
+    }
+
+    fn loom_home(&self) -> PathBuf {
+        self.home.path().join(".loom")
+    }
+
+    fn system_dir(&self, slug: &str) -> PathBuf {
+        self.loom_home().join("systems").join(slug)
+    }
+
+    fn cmd(&self) -> Command {
+        let mut command = Command::cargo_bin("loom").expect("loom binary");
+        command
+            .env("LOOM_HOME", self.loom_home())
+            .env_remove("LOOM_SYSTEM")
+            .current_dir(self.work.path());
+        command
+    }
+
+    fn run(&self, args: &[&str]) -> Command {
+        let mut command = self.cmd();
+        command.args(args);
+        command
+    }
+
+    fn success_json(&self, args: &[&str]) -> Value {
+        let mut command = self.run(args);
+        let assert = command.timeout(Duration::from_secs(30)).assert().success();
+        let stdout = &assert.get_output().stdout;
+        serde_json::from_slice(stdout)
+            .unwrap_or_else(|err| panic!("invalid JSON for {args:?}: {err}\n{stdout:?}"))
+    }
+
+    fn init(&self, slug: &str) {
+        self.run(&["init", slug]).assert().success();
+    }
+
+    fn bind(&self, slug: &str) {
+        self.run(&["use", slug]).assert().success();
+    }
+}
+
+fn fixture(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(name)
+}
+
+fn read(path: impl AsRef<Path>) -> String {
+    fs::read_to_string(path.as_ref())
+        .unwrap_or_else(|err| panic!("read {}: {err}", path.as_ref().display()))
+}
+
+fn parse_json(bytes: &[u8]) -> Value {
+    serde_json::from_slice(bytes).unwrap_or_else(|err| {
+        panic!(
+            "expected one JSON document, got {err}: {}",
+            String::from_utf8_lossy(bytes)
+        )
+    })
+}
+
+#[test]
+fn bare_loom_is_non_interactive_and_json_is_valid() {
+    let ws = Workspace::new();
+
+    let mut command = ws.cmd();
+    let assert = command.timeout(Duration::from_secs(15)).assert().success();
+    let stdout = String::from_utf8_lossy(&assert.get_output().stdout).to_string();
+    assert!(stdout.contains("no systems yet"), "{stdout}");
+    assert!(stdout.contains("next:"), "{stdout}");
+
+    let mut command = ws.cmd();
+    command.arg("--json").timeout(Duration::from_secs(15));
+    let assert = command.assert().success();
+    let value = parse_json(&assert.get_output().stdout);
+    assert!(value["systems"].as_array().is_some());
+    assert!(value["next"].as_array().is_some());
+
+    // With a system, the snapshot lists it and suggests a next command.
+    ws.init("demo");
+    let mut command = ws.cmd();
+    let assert = command.timeout(Duration::from_secs(15)).assert().success();
+    let stdout = String::from_utf8_lossy(&assert.get_output().stdout).to_string();
+    assert!(stdout.contains("demo"), "{stdout}");
+    assert!(stdout.contains("loom open demo"), "{stdout}");
+}
+
+#[test]
+fn init_list_show_context_and_binding_flow() {
+    let ws = Workspace::new();
+    ws.init("demo");
+
+    let list = ws.success_json(&["list", "--json"]);
+    let rows = list.as_array().expect("list is an array");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["slug"], "demo");
+    assert!(rows[0]["token_count"].as_u64().unwrap() > 0);
+    assert_eq!(rows[0]["source"], "manual");
+
+    let show = ws.success_json(&["show", "demo", "--json"]);
+    assert_eq!(show["slug"], "demo");
+    assert!(show["tokens"]["total"].as_u64().unwrap() > 0);
+    assert!(show["rules"]["do_total"].as_u64().unwrap() >= 1);
+
+    let context = ws.success_json(&["context", "demo", "--json"]);
+    assert_eq!(context["slug"], "demo");
+    assert!(context["tokens"]["count"].as_u64().unwrap() > 0);
+    assert!(!context["rules"]["do"].as_array().unwrap().is_empty());
+
+    // Bind the temp working directory, then resolve with no slug.
+    ws.bind("demo");
+    let global = read(ws.loom_home().join("loom.yaml"));
+    assert!(global.contains("demo"), "{global}");
+    assert!(
+        global.contains(&*ws.work.path().canonicalize().unwrap().display().to_string())
+            || global.contains(&*ws.work.path().display().to_string()),
+        "{global}"
+    );
+
+    let context = ws.success_json(&["context", "--json"]);
+    assert_eq!(context["slug"], "demo");
+    assert!(!context["boundDirs"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn new_artifact_passes_check_with_exit_zero() {
+    let ws = Workspace::new();
+    ws.init("demo");
+    ws.bind("demo");
+
+    let created = ws.success_json(&[
+        "new",
+        "artboard",
+        "home",
+        "--title",
+        "Wallet <Home>",
+        "--json",
+    ]);
+    let artifact = created["path"].as_str().expect("artifact path").to_string();
+    assert!(Path::new(&artifact).is_file());
+    assert!(read(&artifact).contains("Wallet &lt;Home&gt;"));
+
+    let mut command = ws.run(&["check", &artifact, "--json"]);
+    let assert = command.assert().code(0);
+    let report = parse_json(&assert.get_output().stdout);
+    assert_eq!(report["ok"], Value::Bool(true));
+    assert!(report["violations"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn check_reports_violations_as_one_json_document_and_exit_one() {
+    let ws = Workspace::new();
+    ws.init("demo");
+    ws.bind("demo");
+
+    let bad = ws.work.path().join("bad.html");
+    fs::write(
+        &bad,
+        "<!doctype html><style>.bad { color: #123456; padding: 7px; }</style><body>bad</body>",
+    )
+    .unwrap();
+
+    let mut command = ws.run(&["check", bad.to_str().unwrap(), "--json"]);
+    let assert = command.assert().code(1);
+    let report = parse_json(&assert.get_output().stdout);
+    assert_eq!(report["ok"], Value::Bool(false));
+    let violations = report["violations"].as_array().expect("violations");
+    assert!(!violations.is_empty());
+    for violation in violations {
+        assert!(violation["fix"].as_str().is_some_and(|fix| !fix.is_empty()));
+    }
+    // No second JSON error envelope was appended.
+    assert!(report.get("error").is_none());
+}
+
+#[test]
+fn check_missing_file_and_invalid_flag_use_the_exit_code_contract() {
+    let ws = Workspace::new();
+
+    let mut command = ws.run(&["check", "/definitely/not/here.html", "--json"]);
+    let assert = command.assert().code(3);
+    let value = parse_json(&assert.get_output().stdout);
+    assert_eq!(value["error"]["exitCode"], 3);
+    assert_eq!(value["error"]["kind"], "not_found");
+
+    let mut command = ws.run(&["list", "--definitely-not-a-flag"]);
+    command.assert().code(2);
+
+    let mut command = ws.run(&["list", "--definitely-not-a-flag", "--json"]);
+    let assert = command.assert().code(2);
+    let value = parse_json(&assert.get_output().stdout);
+    assert_eq!(value["error"]["exitCode"], 2);
+    assert_eq!(value["error"]["kind"], "usage");
+}
+
+#[test]
+fn open_regenerates_a_checkable_style_guide() {
+    let ws = Workspace::new();
+    ws.init("demo");
+
+    let guide = ws.system_dir("demo").join("style-guide.html");
+    fs::remove_file(&guide).unwrap();
+
+    let opened = ws.success_json(&["open", "demo", "--no-open", "--json"]);
+    assert_eq!(opened["generated"], Value::Bool(true));
+    assert_eq!(opened["opened"], Value::Bool(false));
+    assert!(guide.is_file());
+
+    let mut command = ws.run(&[
+        "check",
+        guide.to_str().unwrap(),
+        "--system",
+        "demo",
+        "--json",
+    ]);
+    let assert = command.assert().code(0);
+    let report = parse_json(&assert.get_output().stdout);
+    assert_eq!(report["ok"], Value::Bool(true));
+}
+
+#[test]
+fn configs_that_name_lavish_still_load_and_share_is_gone() {
+    let ws = Workspace::new();
+    ws.init("demo");
+    let config = ws.loom_home().join("loom.yaml");
+    assert!(config.is_file(), "init writes the global config");
+    fs::write(
+        &config,
+        "version: 1\nviewer:\n  default: lavish\n  lavish: { bin: npx, args: [\"-y\", \"lavish-axi@0.1.98\"] }\n",
+    )
+    .unwrap();
+
+    let opened = ws.success_json(&["open", "demo", "--no-open", "--json"]);
+    assert_eq!(opened["viewer"], "browser");
+
+    let doctor = ws.run(&["doctor", "--json"]).assert();
+    let doctor = parse_json(&doctor.get_output().stdout);
+    let check = doctor["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "config")
+        .expect("legacy config check");
+    assert_eq!(check["status"], "warn");
+
+    ws.run(&["share", "demo"]).assert().code(2);
+    ws.run(&["open", "demo", "--lavish"]).assert().code(2);
+}
+
+#[test]
+fn extract_from_harvest_and_dark_merge_preserve_light_tokens() {
+    let ws = Workspace::new();
+    let harvest = fixture("harvest.sample.json");
+    let harvest = harvest.to_str().unwrap();
+
+    ws.run(&[
+        "extract",
+        harvest,
+        "--from-harvest",
+        harvest,
+        "--slug",
+        "stripe-sample",
+        "--json",
+    ])
+    .assert()
+    .success();
+
+    let tokens_path = ws.system_dir("stripe-sample").join("tokens.css");
+    let light = read(&tokens_path);
+    assert!(light.contains("--color-accent-1: #635bff;"), "{light}");
+    assert!(!light.contains("[data-theme=\"dark\"]"));
+
+    ws.run(&[
+        "extract",
+        harvest,
+        "--from-harvest",
+        harvest,
+        "--slug",
+        "stripe-sample",
+        "--dark",
+        "--json",
+    ])
+    .assert()
+    .success();
+
+    let merged = read(&tokens_path);
+    assert!(merged.contains(":root {"), "{merged}");
+    assert!(merged.contains("[data-theme=\"dark\"] {"), "{merged}");
+    // The light brand colour survives the dark merge.
+    assert!(merged.contains("--color-accent-1: #635bff;"), "{merged}");
+    assert!(ws.system_dir("stripe-sample").join("tokens.json").is_file());
+    assert!(ws
+        .system_dir("stripe-sample")
+        .join("style-guide.html")
+        .is_file());
+    assert!(ws
+        .loom_home()
+        .join("cache/harvests/stripe-sample-light.json")
+        .is_file());
+}
+
+#[test]
+fn extract_from_code_detects_css_tailwind_compose_and_flutter() {
+    let ws = Workspace::new();
+    let code = ws.work.path().join("code");
+    fs::create_dir_all(&code).unwrap();
+
+    fs::write(
+        code.join("app.css"),
+        ":root { --color-app-bg: #0a0a0a; }\n[data-theme=\"dark\"] { --color-app-bg: #fafafa; }\n",
+    )
+    .unwrap();
+    fs::write(
+        code.join("tailwind.config.ts"),
+        "export default { theme: { extend: { colors: { twAccent: \"#3366ff\" }, spacing: { 4: \"1rem\" } } } };\n",
+    )
+    .unwrap();
+    fs::write(
+        code.join("Theme.kt"),
+        "val ComposeBrand = Color(0xFFFF0000)\nval ComposeCardShape = RoundedCornerShape(12.dp)\n",
+    )
+    .unwrap();
+    fs::write(
+        code.join("theme.dart"),
+        "class C { static const Color flutterPrimary = Color(0xFF00AAFF); }\n",
+    )
+    .unwrap();
+
+    let value = ws.success_json(&[
+        "extract",
+        code.to_str().unwrap(),
+        "--code",
+        "--slug",
+        "from-code",
+        "--json",
+    ]);
+    let formats: Vec<&str> = value["formats"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    for expected in ["css", "tailwind", "compose", "flutter"] {
+        assert!(formats.contains(&expected), "{formats:?}");
+    }
+
+    let tokens = read(ws.system_dir("from-code").join("tokens.css"));
+    assert!(tokens.contains("--color-app-bg: #0a0a0a;"), "{tokens}");
+    assert!(tokens.contains("--color-tw-accent: #3366ff;"), "{tokens}");
+    assert!(
+        tokens.contains("--color-compose-brand: #ff0000;"),
+        "{tokens}"
+    );
+    assert!(
+        tokens.contains("--color-flutter-primary: #00aaff;"),
+        "{tokens}"
+    );
+    assert!(tokens.contains("--radius-compose-card-shape: 12px;"));
+    assert!(ws
+        .system_dir("from-code")
+        .join("style-guide.html")
+        .is_file());
+}
+
+#[test]
+fn gallery_renders_both_candidates() {
+    let ws = Workspace::new();
+    ws.init("demo");
+    let harvest = fixture("harvest.sample.json");
+    let harvest = harvest.to_str().unwrap();
+    ws.run(&[
+        "extract",
+        harvest,
+        "--from-harvest",
+        harvest,
+        "--slug",
+        "stripe-sample",
+    ])
+    .assert()
+    .success();
+
+    let value = ws.success_json(&["gallery", "demo", "stripe-sample", "--no-open", "--json"]);
+    let path = PathBuf::from(value["path"].as_str().unwrap());
+    assert!(path.is_file());
+    let html = read(&path);
+    assert!(html.contains("data-candidate=\"demo\""));
+    assert!(html.contains("data-candidate=\"stripe-sample\""));
+    assert!(html.contains("gl-grid-2"));
+}
+
+#[test]
+fn rename_token_updates_css_and_json() {
+    let ws = Workspace::new();
+    ws.init("demo");
+
+    ws.run(&[
+        "rename",
+        "--token",
+        "--color-primary",
+        "--color-brand",
+        "--system",
+        "demo",
+        "--json",
+    ])
+    .assert()
+    .success();
+
+    let css = read(ws.system_dir("demo").join("tokens.css"));
+    assert!(css.contains("--color-brand: #4f46e5;"), "{css}");
+    assert!(!css.contains("--color-primary:"), "{css}");
+    let json = read(ws.system_dir("demo").join("tokens.json"));
+    assert!(json.contains("--color-brand"), "{json}");
+    assert!(!json.contains("--color-primary"), "{json}");
+    assert!(ws.system_dir("demo").join("style-guide.html").is_file());
+}
+
+#[test]
+fn rename_system_moves_the_directory_and_rebinds() {
+    let ws = Workspace::new();
+    ws.init("demo");
+    ws.bind("demo");
+
+    ws.run(&["rename", "demo", "demo-v2", "--json"])
+        .assert()
+        .success();
+
+    assert!(!ws.system_dir("demo").exists());
+    assert!(ws.system_dir("demo-v2").join("loom.yaml").is_file());
+    let global = read(ws.loom_home().join("loom.yaml"));
+    assert!(global.contains("demo-v2"), "{global}");
+
+    let context = ws.success_json(&["context", "demo-v2", "--json"]);
+    assert_eq!(context["slug"], "demo-v2");
+    // The old binding now resolves to the renamed system.
+    let context = ws.success_json(&["context", "--json"]);
+    assert_eq!(context["slug"], "demo-v2");
+}
+
+#[test]
+fn diff_from_harvest_is_non_destructive() {
+    let ws = Workspace::new();
+    let harvest = fixture("harvest.sample.json");
+    let harvest = harvest.to_str().unwrap();
+    ws.run(&[
+        "extract",
+        harvest,
+        "--from-harvest",
+        harvest,
+        "--slug",
+        "stripe-sample",
+    ])
+    .assert()
+    .success();
+
+    let tokens_path = ws.system_dir("stripe-sample").join("tokens.css");
+    let before = read(&tokens_path);
+
+    let value = ws.success_json(&[
+        "diff",
+        "stripe-sample",
+        "--from-harvest",
+        harvest,
+        "--write-audit",
+        "--json",
+    ]);
+    assert_eq!(value["applied"], Value::Bool(false));
+    assert_eq!(value["mode"], "three-way");
+    assert!(value["report"].is_object());
+    assert!(ws.system_dir("stripe-sample").join("RE-MELT.md").is_file());
+
+    let after = read(&tokens_path);
+    assert_eq!(before, after, "diff must not modify tokens.css");
+}
+
+#[test]
+fn import_legacy_is_non_destructive_and_seeds_rules() {
+    let ws = Workspace::new();
+    let legacy = ws.work.path().join("legacy/penny");
+    let design_system = legacy.join("design-system");
+    fs::create_dir_all(&design_system).unwrap();
+    fs::create_dir_all(legacy.join("artifacts")).unwrap();
+    fs::create_dir_all(legacy.join("critic")).unwrap();
+    fs::create_dir_all(legacy.join("evaluations")).unwrap();
+    fs::create_dir_all(legacy.join(".git")).unwrap();
+    fs::create_dir_all(legacy.join(".firecrawl")).unwrap();
+
+    fs::write(
+        design_system.join("tokens.css"),
+        ":root { --color-text: #35333a; --color-bg: #f9f5f2; --space-1: 4px; }\n",
+    )
+    .unwrap();
+    fs::write(
+        design_system.join("components.md"),
+        "# Penny\n\n## Usage rules (do / don't)\n\n- **Do** use tabular nums on money.\n- **Don't** invent status colours.\n",
+    )
+    .unwrap();
+    fs::write(design_system.join("PROVENANCE.md"), "# provenance\n").unwrap();
+    fs::write(design_system.join("AUDIT.md"), "# audit\n").unwrap();
+    fs::write(
+        design_system.join("style-guide.html"),
+        "<html>legacy</html>",
+    )
+    .unwrap();
+    fs::write(legacy.join("artifacts/home.html"), "<html>home</html>").unwrap();
+    fs::write(legacy.join("critic/notes.md"), "notes\n").unwrap();
+    fs::write(legacy.join("evaluations/score.md"), "score\n").unwrap();
+    fs::write(legacy.join(".git/config"), "git\n").unwrap();
+    fs::write(legacy.join(".firecrawl/x"), "firecrawl\n").unwrap();
+
+    ws.run(&[
+        "import",
+        legacy.to_str().unwrap(),
+        "--slug",
+        "penny",
+        "--json",
+    ])
+    .assert()
+    .success();
+
+    let system = ws.system_dir("penny");
+    assert!(system.join("tokens.css").is_file());
+    assert!(system.join("tokens.json").is_file());
+    assert!(system.join("components.md").is_file());
+    assert!(system.join("PROVENANCE.md").is_file());
+    assert!(system.join("AUDIT.md").is_file());
+    assert!(system.join("style-guide.html").is_file());
+    assert!(system.join("style-guide.legacy.html").is_file());
+    assert!(system.join("artifacts/home.html").is_file());
+    assert!(system.join("critic/notes.md").is_file());
+    assert!(system.join("evaluations/score.md").is_file());
+    assert!(!system.join(".git").exists(), "must skip .git");
+    assert!(!system.join(".firecrawl").exists(), "must skip .firecrawl");
+
+    // The source is untouched.
+    assert!(design_system.join("tokens.css").is_file());
+    assert!(legacy.join("artifacts/home.html").is_file());
+
+    // Rules were seeded from components.md.
+    let context = ws.success_json(&["context", "penny", "--json"]);
+    let do_rules = context["rules"]["do"].as_array().unwrap();
+    let dont_rules = context["rules"]["dont"].as_array().unwrap();
+    assert!(do_rules.iter().any(|rule| rule["text"]
+        .as_str()
+        .is_some_and(|text| text.contains("tabular"))));
+    assert!(dont_rules.iter().any(|rule| rule["text"]
+        .as_str()
+        .is_some_and(|text| text.contains("invent"))));
+}
+
+#[test]
+fn rules_and_doctor_are_machine_readable() {
+    let ws = Workspace::new();
+    ws.init("demo");
+
+    let rules = ws.success_json(&["rules", "demo", "--json"]);
+    assert_eq!(rules["slug"], "demo");
+    assert!(!rules["do"].as_array().unwrap().is_empty());
+    assert!(rules["counts"]["enforced"].as_u64().unwrap() >= 1);
+
+    let doctor = ws.success_json(&["doctor", "--json"]);
+    assert_eq!(doctor["ok"], Value::Bool(true));
+    assert_eq!(doctor["errors"], 0);
+    assert!(doctor["checks"].as_array().unwrap().len() >= 2);
+}
+
+const BUTTON_CSS: &str = "/* Button recipe */\n.demo-button { font-family: var(--font-1); padding: var(--space-2) var(--space-3);\n  border-radius: var(--radius-1); background: var(--color-primary); color: var(--color-surface);\n  border: 0; }\n.demo-button:hover, .demo-button.is-hover { background: var(--color-text); }\n";
+const BUTTON_HTML: &str = "<div class=\"loom-specimen-row\"><p class=\"loom-specimen-label\">primary</p>\n<button class=\"demo-button\" type=\"button\">Save</button>\n<button class=\"demo-button is-hover\" type=\"button\">Save</button></div>\n";
+
+fn write_components(ws: &Workspace, slug: &str, manifest: &str, files: &[(&str, &str)]) {
+    let dir = ws.system_dir(slug).join("components");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("components.yaml"), manifest).unwrap();
+    for (name, body) in files {
+        fs::write(dir.join(name), body).unwrap();
+    }
+}
+
+fn demo_with_button(ws: &Workspace) {
+    ws.init("demo");
+    ws.bind("demo");
+    write_components(
+        ws,
+        "demo",
+        "version: 1\nprefix: demo\ncanvas: --color-bg\nsource: { package: demo-ui, ref: abc123 }\ncomponents:\n  - name: button\n    title: Button\n    summary: \"Use for every action. One primary per view.\"\n    import: \"import { Button } from 'demo-ui'\"\n    code: '<Button>Save</Button>'\n    root: demo-button\n    variants: [primary]\n    states: [hover]\n    notes: [\"Never two primaries side by side.\"]\n",
+        &[("button.css", BUTTON_CSS), ("button.html", BUTTON_HTML)],
+    );
+}
+
+#[test]
+fn component_lists_prints_and_bundles_recipes() {
+    let ws = Workspace::new();
+    demo_with_button(&ws);
+
+    let listed = ws.success_json(&["component", "--json"]);
+    assert_eq!(listed["slug"], "demo");
+    assert_eq!(listed["source"]["ref"], "abc123");
+    let entry = &listed["components"][0];
+    assert_eq!(entry["name"], "button");
+    assert_eq!(entry["rule"], "Use for every action.");
+    assert_eq!(entry["root"], "demo-button");
+    assert!(entry.get("css").is_none(), "list stays compact");
+
+    let detail = ws.success_json(&["component", "button", "--json"]);
+    assert_eq!(detail["css"], BUTTON_CSS);
+    assert_eq!(detail["html"], BUTTON_HTML);
+    assert_eq!(detail["notes"][0], "Never two primaries side by side.");
+
+    let css = ws.run(&["component", "button", "--css"]).assert().success();
+    assert_eq!(
+        String::from_utf8_lossy(&css.get_output().stdout),
+        BUTTON_CSS
+    );
+    let html = ws
+        .run(&["component", "button", "--html"])
+        .assert()
+        .success();
+    assert_eq!(
+        String::from_utf8_lossy(&html.get_output().stdout),
+        BUTTON_HTML
+    );
+
+    let bundle = ws.run(&["component", "--css"]).assert().success();
+    let bundle = String::from_utf8_lossy(&bundle.get_output().stdout).to_string();
+    assert!(bundle.contains("/* --- component: button --- */"));
+    assert!(bundle.contains(".demo-button:hover"));
+    let bundle_json = ws.success_json(&["component", "--css", "--json"]);
+    assert_eq!(bundle_json["names"][0], "button");
+
+    // unknown name → not found (3), listing the known ones in the fix
+    let assert = ws.run(&["component", "card", "--json"]).assert().code(3);
+    let err = parse_json(&assert.get_output().stdout);
+    assert!(err["error"]["fix"].as_str().unwrap().contains("button"));
+    // --html needs a name
+    ws.run(&["component", "--html"]).assert().code(2);
+}
+
+#[test]
+fn component_errors_follow_the_exit_code_contract() {
+    let ws = Workspace::new();
+    ws.init("bare");
+    // a system with no recipes lists none, but asking for one is not-found
+    let listed = ws.success_json(&["component", "--system", "bare", "--json"]);
+    assert!(listed["components"].as_array().unwrap().is_empty());
+    ws.run(&["component", "button", "--system", "bare"])
+        .assert()
+        .code(3);
+    ws.run(&["component", "--css", "--system", "bare"])
+        .assert()
+        .code(3);
+
+    // invalid manifest → config error (2)
+    ws.init("broken");
+    write_components(
+        &ws,
+        "broken",
+        "version: 1\ncomponents:\n  - name: Button\n    title: Button\n    summary: x\n",
+        &[],
+    );
+    let assert = ws
+        .run(&["component", "--system", "broken", "--json"])
+        .assert()
+        .code(2);
+    let err = parse_json(&assert.get_output().stdout);
+    assert!(err["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("components[0].name"));
+
+    // unknown key → config error (2)
+    write_components(
+        &ws,
+        "broken",
+        "version: 1\ncomponents:\n  - name: button\n    title: Button\n    summary: x\n    colour: red\n",
+        &[],
+    );
+    ws.run(&["component", "--system", "broken"])
+        .assert()
+        .code(2);
+
+    // manifest entry without its files → config error (2)
+    write_components(
+        &ws,
+        "broken",
+        "version: 1\ncomponents:\n  - name: button\n    title: Button\n    summary: x\n",
+        &[],
+    );
+    let assert = ws
+        .run(&["component", "--system", "broken", "--json"])
+        .assert()
+        .code(2);
+    let err = parse_json(&assert.get_output().stdout);
+    assert!(err["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("button.css"));
+}
+
+#[test]
+fn context_new_show_and_style_guide_use_the_recipes() {
+    let ws = Workspace::new();
+    demo_with_button(&ws);
+
+    let context = ws.success_json(&["context", "--json"]);
+    assert_eq!(context["components"][0]["name"], "button");
+    assert!(context["components"][0].get("css").is_none());
+    assert!(context["componentsDir"]
+        .as_str()
+        .unwrap()
+        .ends_with("components"));
+    let human = ws.run(&["context"]).assert().success();
+    let human = String::from_utf8_lossy(&human.get_output().stdout).to_string();
+    assert!(human.contains("## Components (1)"));
+    assert!(human.contains("- button `.demo-button` — Use for every action."));
+
+    // artboards carry the recipe CSS and the real system slug, and still pass
+    let created = ws.success_json(&["new", "artboard", "home", "--json"]);
+    let artifact = created["path"].as_str().unwrap().to_string();
+    let board = read(&artifact);
+    assert!(board.contains(".demo-button:hover, .demo-button.is-hover"));
+    assert!(board.contains("~/.loom/systems/demo/tokens.css"));
+    assert!(!board.contains("__COMPONENTS__"));
+    assert_eq!(
+        board.matches("--color-primary: #4f46e5").count(),
+        1,
+        "tokens inlined once"
+    );
+    ws.run(&["check", &artifact]).assert().code(0);
+
+    // the style guide shows the recipe, on the manifest's canvas token, and passes
+    let opened = ws.success_json(&["open", "demo", "--no-open", "--regenerate", "--json"]);
+    assert_eq!(opened["check_pass"], Value::Bool(true));
+    let guide = read(ws.system_dir("demo").join("style-guide.html"));
+    assert!(guide.contains("id=\"component-button\""));
+    assert!(guide.contains("<button class=\"demo-button is-hover\""));
+    assert!(guide.contains(".sg-specimen { background: var(--color-bg); }"));
+    assert!(guide.contains("demo-ui @ abc123"));
+    assert!(
+        !guide.contains("Primary action"),
+        "generic preview replaced"
+    );
+
+    let show = ws.success_json(&["show", "--json"]);
+    assert_eq!(show["components"][0]["name"], "button");
+    assert_eq!(show["components"][0]["ok"], Value::Bool(true));
+
+    // an off-system recipe is caught by doctor and show, and fails the guide
+    let dir = ws.system_dir("demo").join("components");
+    fs::write(dir.join("button.css"), ".demo-button { color: #ff00aa; }\n").unwrap();
+    let show = ws.success_json(&["show", "--json"]);
+    assert_eq!(show["components"][0]["ok"], Value::Bool(false));
+    let doctor = ws.run(&["doctor", "--json"]).assert();
+    let doctor = parse_json(&doctor.get_output().stdout);
+    let check = doctor["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "components demo")
+        .expect("components check");
+    assert_eq!(check["status"], "warn");
+    let opened = ws.success_json(&["open", "demo", "--no-open", "--json"]);
+    assert_eq!(
+        opened["generated"],
+        Value::Bool(true),
+        "recipe edit makes the guide stale"
+    );
+    assert_eq!(opened["check_pass"], Value::Bool(false));
+}
+
+#[test]
+fn style_guide_applies_authored_rules_to_system_content_not_loom_chrome() {
+    let ws = Workspace::new();
+    demo_with_button(&ws);
+    // loom's chrome uses `font-weight: 700`; the recipe does not (yet).
+    let cfg_path = ws.system_dir("demo").join("loom.yaml");
+    let cfg = read(&cfg_path).replace(
+        "  dont: []",
+        "  dont:\n  - id: no-bold-700\n    text: Never 700.\n    enforce: { kind: forbid_pattern, scope: css, pattern: 'font-weight\\s*:\\s*700' }",
+    );
+    fs::write(&cfg_path, cfg).unwrap();
+
+    let opened = ws.success_json(&["open", "demo", "--no-open", "--regenerate", "--json"]);
+    assert_eq!(
+        opened["check_pass"],
+        Value::Bool(true),
+        "a system rule must not fail the guide over loom's own chrome"
+    );
+    assert!(read(ws.system_dir("demo").join("style-guide.html")).contains("check: PASS"));
+
+    // the same rule broken by the system's own recipe does fail the guide
+    let dir = ws.system_dir("demo").join("components");
+    fs::write(
+        dir.join("button.css"),
+        format!("{BUTTON_CSS}.demo-button {{ font-weight: 700; }}\n"),
+    )
+    .unwrap();
+    let opened = ws.success_json(&["open", "demo", "--no-open", "--regenerate", "--json"]);
+    assert_eq!(opened["check_pass"], Value::Bool(false));
+    let guide = read(ws.system_dir("demo").join("style-guide.html"));
+    assert!(guide.contains("check: FAIL"));
+}
+
+fn ids(menu: &Value) -> Vec<String> {
+    menu["artifacts"]
+        .as_array()
+        .expect("artifacts array")
+        .iter()
+        .map(|entry| entry["id"].as_str().expect("id").to_string())
+        .collect()
+}
+
+#[test]
+fn new_creates_every_kind_and_the_menu_lists_them() {
+    let ws = Workspace::new();
+    ws.init("demo");
+    ws.bind("demo");
+    let notes = ws.work.path().join("notes.md");
+    fs::write(
+        &notes,
+        "# Release notes\n\n| a | b |\n|---|---|\n| 1 | 2 |\n",
+    )
+    .unwrap();
+
+    let board = ws.success_json(&["new", "artboard", "home", "--json"]);
+    assert_eq!(board["id"], "artboard/home");
+    assert_eq!(board["system"], "demo");
+    let doc = ws.success_json(&[
+        "new",
+        "doc",
+        "notes",
+        "--from",
+        notes.to_str().unwrap(),
+        "--json",
+    ]);
+    assert_eq!(doc["title"], "Release notes");
+    assert!(read(doc["path"].as_str().unwrap()).contains("<table>"));
+    let diagram = ws.success_json(&["new", "diagram", "flow", "--system", "demo", "--json"]);
+    assert!(read(diagram["path"].as_str().unwrap()).contains("--color-primary"));
+    let other = ws.success_json(&["new", "other", "mood", "--label", "moodboard", "--json"]);
+    assert_eq!(other["label"], "moodboard");
+
+    let sidecar = read(ws.loom_home().join("artifacts/other/mood.yaml"));
+    assert!(sidecar.contains("kind: other"), "{sidecar}");
+    assert!(sidecar.contains("label: moodboard"), "{sidecar}");
+
+    let project = fs::canonicalize(ws.work.path())
+        .unwrap()
+        .display()
+        .to_string();
+    assert_eq!(board["project"], project.as_str());
+
+    let menu = ws.success_json(&["list", "--kind", "all", "--json"]);
+    assert_eq!(
+        ids(&menu),
+        [
+            "demo",
+            "artboard/home",
+            "doc/notes",
+            "diagram/flow",
+            "other/mood"
+        ]
+    );
+    assert!(menu["warnings"].as_array().unwrap().is_empty());
+    let docs = ws.success_json(&["list", "--kind", "doc", "--json"]);
+    assert_eq!(ids(&docs), ["doc/notes"]);
+    let mine = ws.success_json(&[
+        "list",
+        "--project",
+        ws.work.path().to_str().unwrap(),
+        "--json",
+    ]);
+    assert_eq!(
+        ids(&mine).len(),
+        5,
+        "the bound system and all four artifacts"
+    );
+    let elsewhere = ws.home.path().to_str().unwrap().to_string();
+    let theirs = ws.success_json(&["list", "--project", &elsewhere, "--json"]);
+    assert!(ids(&theirs).is_empty());
+
+    for id in ["artboard/home", "doc/notes", "diagram/flow", "other/mood"] {
+        let opened = ws.success_json(&["open", id, "--no-open", "--json"]);
+        assert_eq!(opened["kind"], "artifact", "{id}");
+        assert!(opened["path"].as_str().unwrap().ends_with(".html"));
+    }
+    ws.run(&["open", "doc/missing", "--no-open"])
+        .assert()
+        .code(3);
+
+    let context = ws.success_json(&["context", "demo", "--json"]);
+    let names: Vec<&str> = context["artifacts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|artifact| artifact["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["home", "flow"], "stored artifacts in kind order");
+}
+
+#[test]
+fn check_takes_a_stored_id_and_the_sidecar_system() {
+    let ws = Workspace::new();
+    ws.init("demo");
+    ws.success_json(&["new", "artboard", "home", "--system", "demo", "--json"]);
+
+    // No binding and no --system: the sidecar names the system.
+    let mut command = ws.run(&["check", "artboard/home", "--json"]);
+    let report = parse_json(&command.assert().code(0).get_output().stdout);
+    assert_eq!(report["ok"], Value::Bool(true));
+}
+
+#[test]
+fn new_rejects_bad_input_with_usage_errors() {
+    let ws = Workspace::new();
+    ws.init("demo");
+    ws.bind("demo");
+
+    for args in [
+        vec!["new", "other", "mood"],
+        vec!["new", "doc", "notes", "--label", "x"],
+        vec!["new", "doc", "notes", "--system", "demo"],
+        vec!["new", "system", "x"],
+        vec!["new", "doc", "../escape"],
+        vec!["new", "doc", "a", "--project", "/x", "--no-project"],
+    ] {
+        ws.run(&args).assert().code(2);
+    }
+
+    ws.success_json(&["new", "doc", "notes", "--json"]);
+    let mut command = ws.run(&["new", "doc", "notes", "--json"]);
+    let error = parse_json(&command.assert().code(2).get_output().stdout);
+    assert!(error["error"]["fix"].as_str().unwrap().contains("--force"));
+    ws.success_json(&["new", "doc", "notes", "--force", "--json"]);
+}
+
+#[test]
+fn new_reads_stdin_and_files_under_the_git_root() {
+    let ws = Workspace::new();
+    let root = ws.work.path().join("repo");
+    let nested = root.join("src/app");
+    fs::create_dir_all(root.join(".git")).unwrap();
+    fs::create_dir_all(&nested).unwrap();
+
+    let mut command = ws.cmd();
+    command
+        .current_dir(&nested)
+        .args(["new", "doc", "plan", "--from", "-", "--json"])
+        .write_stdin("# The plan\n\nShip it.\n");
+    let created = parse_json(&command.assert().success().get_output().stdout);
+    assert_eq!(created["title"], "The plan");
+    let root = fs::canonicalize(&root).unwrap().display().to_string();
+    assert_eq!(created["project"], root.as_str());
+
+    let detached = ws.success_json(&["new", "doc", "loose", "--no-project", "--json"]);
+    assert!(detached.get("project").is_none());
+}
+
+#[test]
+fn menu_lists_legacy_artboards_and_skips_bad_sidecars() {
+    let ws = Workspace::new();
+    ws.init("demo");
+    let legacy = ws.system_dir("demo").join("artifacts/old-board.html");
+    fs::write(&legacy, "<title>Old board</title>").unwrap();
+    let docs = ws.loom_home().join("artifacts/doc");
+    fs::create_dir_all(&docs).unwrap();
+    fs::write(docs.join("bad.html"), "<p>x</p>").unwrap();
+    fs::write(
+        docs.join("bad.yaml"),
+        "title: Bad\nkind: doc\ncolour: red\ncreated: now\n",
+    )
+    .unwrap();
+    fs::write(
+        docs.join("orphan.yaml"),
+        "title: Orphan\nkind: doc\ncreated: now\n",
+    )
+    .unwrap();
+
+    let menu = ws.success_json(&["list", "--kind", "all", "--json"]);
+    let entries = menu["artifacts"].as_array().unwrap();
+    assert_eq!(entries.len(), 2, "{menu}");
+    assert_eq!(entries[1]["title"], "Old board");
+    assert_eq!(entries[1]["legacy"], Value::Bool(true));
+    assert_eq!(entries[1]["system"], "demo");
+    let warnings = menu["warnings"].as_array().unwrap();
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
+
+    // The plain listing keeps its shape: an array of systems.
+    let systems = ws.success_json(&["list", "--json"]);
+    assert!(systems.as_array().is_some());
+}
+
+#[test]
+fn bare_snapshot_counts_artifacts_by_kind() {
+    let ws = Workspace::new();
+    ws.init("demo");
+    ws.success_json(&["new", "doc", "notes", "--json"]);
+    ws.success_json(&["new", "other", "mood", "--label", "moodboard", "--json"]);
+
+    let snapshot = ws.success_json(&["--json"]);
+    let counts: Vec<(String, u64)> = snapshot["categories"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| {
+            (
+                c["kind"].as_str().unwrap().to_string(),
+                c["count"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    let expected: Vec<(String, u64)> = [
+        ("system", 1),
+        ("artboard", 0),
+        ("doc", 1),
+        ("diagram", 0),
+        ("other", 1),
+    ]
+    .iter()
+    .map(|(kind, count)| (kind.to_string(), *count))
+    .collect();
+    assert_eq!(counts, expected);
+
+    let human = ws.cmd().assert().success();
+    let human = String::from_utf8_lossy(&human.get_output().stdout).to_string();
+    assert!(human.contains("artifacts · doc 1 · other 1"), "{human}");
+}

@@ -1,0 +1,730 @@
+//! Cross-module parity and self-purity suite for `loom::core`.
+//!
+//! Every test here is hermetic: fixtures live in `tests/fixtures/`, no
+//! environment variables or `$HOME` reads, no network, no clock. The goal is
+//! to prove that the pure pipeline is self-consistent:
+//!
+//! ```text
+//! harvest → aggregate → tokens.css/json → style-guide → strict check
+//! code    → extract   → tokens.css      → artboard     → strict check
+//! tokens  → merge     → style-guide     → strict check
+//! ```
+//!
+//! A failure in the strict gate here means one of the HTML generators emits
+//! chrome that its own gap manifest / visible legend does not cover.
+
+// Test helpers fail loudly by design; the no-panic lints guard shipped code.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use loom::core::aggregate::{build_tokens, AggregatedTokens, Harvest};
+use loom::core::code_extract::{extract_from_files, render_extracted_tokens_css};
+use loom::core::conformance::{check_artifact_strict, CheckReport};
+use loom::core::gallery::{render_gallery, GalleryCandidate};
+use loom::core::styleguide::{render_artboard, render_style_guide, RuleDisplay, StyleGuideInput};
+use loom::core::tokens::{
+    merge_dark_tokens_css, parse_tokens_css, render_tokens_css, render_tokens_json, TokenDocument,
+};
+
+/// Hermetic copy of `test/fixtures/harvest.sample.json` (kept under `tests/` so
+/// the Node `test/` directory can be deleted without losing the oracle).
+fn harvest_fixture() -> Harvest {
+    serde_json::from_str(include_str!("fixtures/harvest.sample.json"))
+        .expect("harvest fixture deserializes")
+}
+
+/// Hermetic, sanitized copy of the real Penny design system tokens.
+fn penny_css() -> &'static str {
+    include_str!("fixtures/penny.tokens.css")
+}
+
+fn weights_from(agg: &AggregatedTokens) -> Vec<(String, usize)> {
+    agg.font_weights
+        .iter()
+        .filter_map(|entry| {
+            entry
+                .value
+                .trim()
+                .parse::<usize>()
+                .ok()
+                .map(|weight| (entry.value.clone(), weight))
+        })
+        .collect()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn guide_html<'a>(
+    slug: &'a str,
+    name: &'a str,
+    provenance: &'a str,
+    tokens_css: &'a str,
+    token_doc: &'a TokenDocument,
+    do_rules: &'a [RuleDisplay],
+    dont_rules: &'a [RuleDisplay],
+    font_weights: &'a [(String, usize)],
+) -> String {
+    render_style_guide(&StyleGuideInput {
+        slug,
+        name,
+        provenance,
+        tokens_css,
+        token_doc,
+        check_pass: Some(true),
+        do_rules,
+        dont_rules,
+        font_weights,
+        components: None,
+    })
+}
+
+fn violation_summary(report: &CheckReport) -> String {
+    if report.violations.is_empty() {
+        return "no violations".to_string();
+    }
+    report
+        .violations
+        .iter()
+        .enumerate()
+        .map(|(index, violation)| {
+            format!(
+                "  {}. [{}] line {} · {}: {} — {}\n     fix: {}",
+                index + 1,
+                violation.rule,
+                violation.line,
+                if violation.prop.is_empty() {
+                    "<file>"
+                } else {
+                    &violation.prop
+                },
+                violation.value,
+                violation.message,
+                violation.fix
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Strict gate helper with a failure message that names every violation.
+fn assert_strict_clean(label: &str, report: &CheckReport) {
+    assert!(
+        report.ok && report.violations.is_empty(),
+        "{label} failed strict conformance ({} violation(s)):\n{}",
+        report.violations.len(),
+        violation_summary(report)
+    );
+}
+
+/// The custom-property scope block for one gallery candidate.
+fn scope_block<'a>(html: &'a str, slug: &str) -> &'a str {
+    let marker = format!("[data-candidate=\"{slug}\"] {{");
+    let start = html
+        .find(&marker)
+        .unwrap_or_else(|| panic!("missing gallery scope for `{slug}`"));
+    let rest = &html[start..];
+    let end = rest[1..]
+        .find("\n[data-")
+        .map(|offset| offset + 1)
+        .unwrap_or(rest.len());
+    &rest[..end]
+}
+
+fn midnight_system() -> (String, TokenDocument) {
+    let mut light = build_tokens(&Harvest {
+        colors: vec![
+            ("rgb(12, 14, 20)".into(), 120),
+            ("rgb(240, 243, 250)".into(), 90),
+            ("rgb(120, 140, 255)".into(), 31),
+        ],
+        fonts: vec![("Sora, system-ui".into(), 40)],
+        font_sizes: vec![("14px".into(), 30), ("18px".into(), 40), ("32px".into(), 8)],
+        font_weights: vec![("400".into(), 50), ("700".into(), 20)],
+        spacing: vec![("4px".into(), 20), ("12px".into(), 40), ("24px".into(), 20)],
+        radii: vec![("10px".into(), 12)],
+        shadows: vec![("rgba(0, 0, 0, 0.4) 0px 8px 24px".into(), 9)],
+        ..Harvest::default()
+    });
+    light.meta.url = "https://midnight.example".into();
+    light.meta.title = "Midnight".into();
+    light.meta.harvested_at = "2026-03-01T00:00:00.000Z".into();
+
+    let mut dark = build_tokens(&Harvest {
+        colors: vec![
+            ("rgb(4, 6, 12)".into(), 140),
+            ("rgb(230, 234, 245)".into(), 80),
+            ("rgb(140, 120, 255)".into(), 22),
+        ],
+        ..Harvest::default()
+    });
+    dark.meta.url = light.meta.url.clone();
+    light.dark = Some(Box::new(dark));
+
+    let css = render_tokens_css(&light);
+    let doc = parse_tokens_css(&css);
+    (css, doc)
+}
+
+#[test]
+fn harvest_pipeline_style_guide_is_strict_clean() {
+    let harvest = harvest_fixture();
+    let agg = build_tokens(&harvest);
+
+    // Aggregate sanity: observed values, not idealized ones.
+    assert_eq!(
+        agg.accents.first().map(|token| token.value.as_str()),
+        Some("#635bff")
+    );
+    assert_eq!(
+        agg.neutrals.first().map(|token| token.value.as_str()),
+        Some("#ffffff")
+    );
+    assert!(agg
+        .structural
+        .iter()
+        .any(|token| token.name == "--space-0" && token.value == "0px"));
+
+    let tokens_css = render_tokens_css(&agg);
+    let tokens_json = render_tokens_json(&agg);
+
+    // tokens.css is self-describing and carries the structural zeros.
+    assert!(tokens_css.contains(":root {"));
+    assert!(tokens_css.contains("--color-accent-1: #635bff; /* 87 uses */"));
+    assert!(tokens_css.contains("--space-0: 0px;"));
+    assert!(tokens_css.contains("--color-transparent: transparent;"));
+    assert!(!tokens_css.contains("[data-theme=\"dark\"]"));
+
+    // tokens.json indexes the same values.
+    assert_eq!(
+        tokens_json["colors"][0]["name"].as_str(),
+        Some("--color-accent-1")
+    );
+    assert_eq!(tokens_json["colors"][0]["uses"].as_u64(), Some(87));
+    assert_eq!(
+        tokens_json["structural"][0]["name"].as_str(),
+        Some("--space-0")
+    );
+    assert!(tokens_json["dark"].is_null());
+
+    let doc = parse_tokens_css(&tokens_css);
+    assert!(!doc.has_dark());
+    assert_eq!(
+        doc.light_map().get("--color-accent-1").map(String::as_str),
+        Some("#635bff")
+    );
+
+    let do_rules = [RuleDisplay {
+        id: "observed-scale".into(),
+        text: "Use the observed spacing scale; don't invent new steps.".into(),
+        enforced: false,
+    }];
+    let dont_rules = [RuleDisplay {
+        id: "no-ad-hoc-hex".into(),
+        text: "Don't add ad-hoc hex values outside tokens.css.".into(),
+        enforced: true,
+    }];
+    let weights = weights_from(&agg);
+
+    let html = guide_html(
+        "wallet",
+        "Wallet — Dashboard",
+        "extracted from https://wallet.example.com/dashboard",
+        &tokens_css,
+        &doc,
+        &do_rules,
+        &dont_rules,
+        &weights,
+    );
+
+    // Structure: self-contained, one page, one script (loom's own toggle).
+    assert!(html.starts_with("<!doctype html>"));
+    assert!(
+        html.contains("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">")
+    );
+    assert!(html.contains("Wallet — Dashboard"));
+    assert!(html.contains("sg-theme-toggle"));
+    assert!(html.contains("check: PASS"));
+    assert!(html.contains("--color-accent-1"));
+    assert!(html.contains("#635bff"));
+    assert!(html.contains("no-ad-hoc-hex"));
+    assert!(html.contains("sg-badge-enforced"));
+    assert!(html.contains("sg-badge-guidance"));
+    assert_eq!(html.matches("<script>").count(), 1);
+    assert!(!html.contains("<link "));
+    assert!(!html.contains(" src="));
+    assert!(html.trim_end().ends_with("</html>"));
+
+    // The star assertion: the generator's own output passes its own gate.
+    let report = check_artifact_strict(&html, &tokens_css);
+    assert_strict_clean("harvest style guide", &report);
+    assert!(report.stats.declarations_checked > 0);
+    assert!(report.stats.colors_checked > 0);
+    assert!(report.stats.lengths_checked > 0);
+}
+
+#[test]
+fn multibyte_prose_does_not_hide_later_legend_values() {
+    use loom::core::normalize::{extract_colors, extract_lengths};
+
+    // Rendered style guides carry em-dashes, bullets, and theme glyphs before
+    // the visible legend. Those multibyte characters shift byte offsets past
+    // char offsets; mixing the two indexes (a latent bug in the original
+    // normalizer) inspected the wrong trailing character and silently skipped
+    // the legend's colors/lengths, producing phantom `gap-not-in-legend`
+    // violations even though the legend listed them.
+    let colors = extract_colors("··#faf7f2 #2c2a26", true);
+    assert_eq!(colors.len(), 2, "extracted: {colors:?}");
+    assert_eq!(colors[0].1.hex_of(), "#faf7f2");
+    assert_eq!(colors[1].1.hex_of(), "#2c2a26");
+
+    let lengths = extract_lengths("··12px 48px", 16.0);
+    assert_eq!(
+        lengths,
+        vec![("12px".to_string(), 12.0), ("48px".to_string(), 48.0)]
+    );
+}
+
+#[test]
+fn penny_style_guide_and_artboard_are_strict_clean() {
+    let css = penny_css();
+    let doc = parse_tokens_css(css);
+
+    assert!(doc.light.len() > 20, "penny fixture should be substantial");
+    assert!(!doc.has_dark());
+    for name in [
+        "--color-text",
+        "--color-bg",
+        "--color-card",
+        "--color-primary",
+        "--space-5",
+        "--radius-card",
+        "--elevation-1dp",
+    ] {
+        assert!(
+            doc.light_map().contains_key(name),
+            "penny fixture missing {name}"
+        );
+    }
+
+    let do_rules = [
+        RuleDisplay {
+            id: "tabular-figures".into(),
+            text: "font-variant-numeric: tabular-nums on all currency amounts.".into(),
+            enforced: true,
+        },
+        RuleDisplay {
+            id: "sign-plus-glyph".into(),
+            text: "Carry +/- deltas by BOTH color and an explicit glyph.".into(),
+            enforced: false,
+        },
+    ];
+    let dont_rules = [RuleDisplay {
+        id: "no-status-rainbow".into(),
+        text: "Don't invent status badge colors; use --ink-primary + --surface-subtle.".into(),
+        enforced: true,
+    }];
+    let weights = vec![
+        ("regular".to_string(), 400usize),
+        ("bold".to_string(), 700usize),
+    ];
+
+    let html = guide_html(
+        "penny",
+        "Penny Personal Finance",
+        "imported from ~/.design-studio/penny",
+        css,
+        &doc,
+        &do_rules,
+        &dont_rules,
+        &weights,
+    );
+
+    assert!(html.contains("Penny Personal Finance"));
+    assert!(html.contains("imported from ~/.design-studio/penny"));
+    assert!(html.contains("check: PASS"));
+    assert!(html.contains("tabular-figures"));
+    assert!(html.contains("sign-plus-glyph"));
+    assert!(html.contains("no-status-rainbow"));
+    assert!(html.contains("sg-badge-enforced"));
+    assert!(html.contains("sg-badge-guidance"));
+    assert!(html.contains("--color-primary"));
+    assert!(html.contains("--radius-card"));
+    assert_eq!(html.matches("<script>").count(), 1);
+
+    let report = check_artifact_strict(&html, css);
+    assert_strict_clean("penny style guide", &report);
+
+    // Artboard: hostile title must be escaped, output must stay pure.
+    let artboard = render_artboard("Penny <Test>", "penny", css, "");
+    assert!(
+        artboard.contains("&lt;Test&gt;"),
+        "artboard title must be HTML-escaped"
+    );
+    assert!(
+        !artboard.contains("<Test>"),
+        "raw <Test> leaked into the artboard"
+    );
+    assert!(artboard.contains("--color-primary: #a35555;"));
+    assert!(artboard.contains("Penny &lt;Test&gt;"));
+
+    let report = check_artifact_strict(&artboard, css);
+    assert_strict_clean("penny artboard", &report);
+}
+
+#[test]
+fn merged_light_and_dark_style_guide_is_strict_clean() {
+    let light_agg = build_tokens(&harvest_fixture());
+    let light_css = render_tokens_css(&light_agg);
+    let light_map = light_agg.light_map();
+
+    let dark_agg = build_tokens(&Harvest {
+        colors: vec![
+            ("rgb(10, 12, 18)".into(), 120),
+            ("rgb(240, 242, 255)".into(), 90),
+            ("rgb(120, 140, 255)".into(), 30),
+        ],
+        fonts: vec![("Inter, system-ui".into(), 40)],
+        font_sizes: vec![("16px".into(), 50), ("28px".into(), 8)],
+        spacing: vec![("8px".into(), 40), ("24px".into(), 20)],
+        radii: vec![("12px".into(), 8)],
+        ..Harvest::default()
+    });
+
+    let merged = merge_dark_tokens_css(&light_css, &dark_agg);
+
+    // Light block is preserved verbatim, dark block appended exactly once.
+    assert!(merged.starts_with(light_css.trim_end()));
+    assert!(merged.contains("[data-theme=\"dark\"] {"));
+    assert_eq!(merged.matches("[data-theme=\"dark\"]").count(), 1);
+    assert!(merged.contains("--color-accent-1: #635bff;"));
+    assert!(merged.contains("--color-accent-1: #788cff;"));
+
+    let doc = parse_tokens_css(&merged);
+    assert!(doc.has_dark());
+    let merged_light = doc.light_map();
+    for (name, value) in &light_map {
+        assert_eq!(
+            merged_light.get(name),
+            Some(value),
+            "light token {name} was clobbered by the dark merge"
+        );
+    }
+    let dark_map = doc.dark_map();
+    assert_eq!(
+        dark_map.get("--color-accent-1").map(String::as_str),
+        Some("#788cff")
+    );
+    assert_eq!(
+        dark_map.get("--color-neutral-0").map(String::as_str),
+        Some("#f0f2ff")
+    );
+
+    let do_rules = [RuleDisplay {
+        id: "verify-contrast".into(),
+        text: "Verify both themes meet contrast before shipping.".into(),
+        enforced: false,
+    }];
+    let dont_rules = [RuleDisplay {
+        id: "no-light-only-components".into(),
+        text: "Don't hard-code light-only colors in shared components.".into(),
+        enforced: false,
+    }];
+    let weights = weights_from(&light_agg);
+
+    let html = guide_html(
+        "wallet",
+        "Wallet — Dashboard",
+        "extracted from https://wallet.example.com/dashboard",
+        &merged,
+        &doc,
+        &do_rules,
+        &dont_rules,
+        &weights,
+    );
+
+    assert!(html.contains("data-theme=\"light\""));
+    assert!(html.contains("sg-theme-toggle"));
+    assert!(html.contains("system ships dark tokens"));
+    assert!(html.contains("[data-theme=\"dark\"]"));
+    assert!(html.contains("--color-accent-1: #788cff;"));
+    assert!(html.contains("--color-accent-1: #635bff;"));
+
+    let report = check_artifact_strict(&html, &merged);
+    assert_strict_clean("merged light/dark style guide", &report);
+}
+
+#[test]
+fn gallery_scopes_isolate_three_systems_and_stay_strict_clean() {
+    let harvest_css = render_tokens_css(&build_tokens(&harvest_fixture()));
+    let harvest_doc = parse_tokens_css(&harvest_css);
+
+    let penny = penny_css();
+    let penny_doc = parse_tokens_css(penny);
+
+    let (midnight_css, midnight_doc) = midnight_system();
+
+    let candidates = [
+        GalleryCandidate {
+            slug: "harvest-sample",
+            name: "Harvest Sample",
+            provenance: "extracted from https://wallet.example.com/dashboard",
+            token_doc: &harvest_doc,
+            token_count: harvest_doc.count(),
+            is_bound: false,
+        },
+        GalleryCandidate {
+            slug: "penny",
+            name: "Penny Personal Finance",
+            provenance: "imported from ~/.design-studio/penny",
+            token_doc: &penny_doc,
+            token_count: penny_doc.count(),
+            is_bound: true,
+        },
+        GalleryCandidate {
+            slug: "midnight",
+            name: "Midnight",
+            provenance: "extracted from https://midnight.example",
+            token_doc: &midnight_doc,
+            token_count: midnight_doc.count(),
+            is_bound: false,
+        },
+    ];
+
+    let html = render_gallery(&candidates);
+
+    // Valid, self-contained HTML.
+    assert!(html.starts_with("<!doctype html>"));
+    assert!(html.trim_end().ends_with("</html>"));
+    assert!(html.contains("<html lang=\"en\" data-theme=\"light\">"));
+    assert!(html.contains("<head>"));
+    assert!(html.contains("<body>"));
+    assert!(
+        html.contains("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">")
+    );
+    assert!(html.contains("gl-grid-3"));
+    assert_eq!(html.matches("<script>").count(), 1);
+    assert!(!html.contains("<link "));
+    assert!(!html.contains(" src="));
+
+    // One isolated scope + one article + one `loom use` hint per candidate.
+    for (slug, name) in [
+        ("harvest-sample", "Harvest Sample"),
+        ("penny", "Penny Personal Finance"),
+        ("midnight", "Midnight"),
+    ] {
+        assert!(
+            html.contains(&format!("[data-candidate=\"{slug}\"] {{")),
+            "missing scoped CSS for {slug}"
+        );
+        assert!(
+            html.contains(&format!(
+                "<article class=\"gl-card\" data-candidate=\"{slug}\">"
+            )),
+            "missing card for {slug}"
+        );
+        assert!(html.contains(&format!("loom use {slug}")));
+        assert!(html.contains(&format!("data-copy=\"loom use {slug}\"")));
+        assert!(html.contains(name));
+    }
+    assert!(html.contains(">bound</span>"));
+
+    // Values do not bleed between candidate scopes.
+    let harvest_block = scope_block(&html, "harvest-sample");
+    let penny_block = scope_block(&html, "penny");
+    let midnight_block = scope_block(&html, "midnight");
+
+    assert!(harvest_block.contains("--color-accent-1: #635bff"));
+    assert!(!harvest_block.contains("#a35555"));
+    assert!(penny_block.contains("--color-text: #35333a"));
+    assert!(penny_block.contains("--color-primary: #a35555"));
+    assert!(!penny_block.contains("#635bff"));
+    assert!(midnight_block.contains("--color-accent-1: #788cff"));
+    assert!(!midnight_block.contains("#a35555"));
+    assert!(!midnight_block.contains("#635bff"));
+
+    // Self-purity: the gallery is gap-declared for every candidate, so it
+    // must pass the strict gate against each candidate's own tokens.
+    for (label, css) in [
+        ("harvest sample", harvest_css.as_str()),
+        ("penny", penny),
+        ("midnight", midnight_css.as_str()),
+    ] {
+        let report = check_artifact_strict(&html, css);
+        assert_strict_clean(&format!("gallery checked against {label} tokens"), &report);
+    }
+}
+
+const PREFIX_TOKENS: &str = r#"
+:root {
+  --ink-primary: #112233;
+  --surface-bg: #ffffff;
+  --surface-card: #f5f5f5;
+  --space-2: 8px;
+  --border-hairline: 1px;
+}
+"#;
+
+#[test]
+fn prefix_agnostic_tokens_pass_and_off_system_values_fail_with_fix() {
+    // var() artifacts resolve against arbitrary prefixes.
+    let var_artifact = r#"<!doctype html>
+<html lang="en">
+<head><style>
+.card {
+  color: var(--ink-primary);
+  background: var(--surface-bg);
+  border: 1px solid var(--surface-card);
+  padding: var(--space-2);
+}
+</style></head>
+<body><div class="card">ok</div></body>
+</html>"#;
+    let report = check_artifact_strict(var_artifact, PREFIX_TOKENS);
+    assert_strict_clean("prefix-agnostic var artifact", &report);
+
+    // The pools themselves are prefix-agnostic: literal system values pass
+    // even though no `--color-*` pool exists.
+    let literal_artifact = r#"<!doctype html>
+<html lang="en">
+<head><style>
+.card {
+  color: #112233;
+  background: #ffffff;
+  border: 1px solid #f5f5f5;
+  padding: 8px;
+}
+</style></head>
+<body><div class="card">ok</div></body>
+</html>"#;
+    let report = check_artifact_strict(literal_artifact, PREFIX_TOKENS);
+    assert_strict_clean("prefix-agnostic literal artifact", &report);
+
+    // Off-system hex fails with the exit-1-style report + `fix` hint.
+    let bad = r#"<!doctype html>
+<html lang="en">
+<head><style>.card { color: #999999; }</style></head>
+<body><div class="card">x</div></body>
+</html>"#;
+    let report = check_artifact_strict(bad, PREFIX_TOKENS);
+    assert!(!report.ok, "off-system hex must fail the strict gate");
+    assert_eq!(report.violations.len(), 1, "{}", violation_summary(&report));
+    let violation = &report.violations[0];
+    assert_eq!(violation.rule, "off-system-color");
+    assert_eq!(violation.prop, "color");
+    assert_eq!(violation.value.to_ascii_lowercase(), "#999999");
+    assert!(violation.message.contains("OFF-SYSTEM color"));
+    assert!(violation.line > 0);
+    assert!(!violation.fix.is_empty());
+    assert!(
+        violation.fix.contains("tokens.css"),
+        "fix hint should point at tokens.css: {}",
+        violation.fix
+    );
+
+    // Off-system lengths fail the same way, using the union pool.
+    let report = check_artifact_strict("<style>.card { padding: 13px; }</style>", PREFIX_TOKENS);
+    assert!(!report.ok);
+    assert_eq!(report.violations.len(), 1, "{}", violation_summary(&report));
+    assert_eq!(report.violations[0].rule, "off-system-length");
+    assert!(report.violations[0].value.contains("13px"));
+    assert!(report.violations[0].fix.contains("tokens.css"));
+}
+
+#[test]
+fn code_extraction_to_artboard_is_strict_clean() {
+    let files = vec![
+        (
+            "styles/theme.css".to_string(),
+            r#":root {
+  --color-primary: #112233;
+  --color-bg: #f7f7fb;
+  --space-4: 16px;
+  --radius-lg: 12px;
+  --type-body: 16px;
+}
+[data-theme="dark"] {
+  --color-primary: #ccddff;
+  --color-bg: #101014;
+}"#
+            .to_string(),
+        ),
+        (
+            "tailwind.config.ts".to_string(),
+            r##"export default {
+  theme: {
+    extend: {
+      colors: {
+        brand: { 500: "#3366ff", DEFAULT: "#2244cc" },
+        surface: "#ffffff",
+      },
+      spacing: { 3: "12px", 6: "24px" },
+      borderRadius: { lg: "0.75rem" },
+      fontSize: { base: ["1rem", { lineHeight: "1.5" }] },
+    },
+  },
+};"##
+                .to_string(),
+        ),
+        (
+            "android/Theme.kt".to_string(),
+            r#"val Primary = Color(0xFFFF0000)
+val Overlay = Color(0x80000000)
+val CardShape = RoundedCornerShape(12.dp)
+val SpacingSmall = 8.dp
+val BodyFont = 15.sp"#
+                .to_string(),
+        ),
+        (
+            "flutter/theme.dart".to_string(),
+            r#"class AppColors {
+  static const Color primary = Color(0xFF00AAFF);
+  static final brand = Color(0x80FF0000);
+}
+const cardRadius = BorderRadius.circular(12);
+const padding = EdgeInsets.all(16);
+const style = TextStyle(fontSize: 16);"#
+                .to_string(),
+        ),
+    ];
+
+    let result = extract_from_files(&files);
+    assert_eq!(result.sources_scanned, 4);
+    assert_eq!(
+        result.formats_detected,
+        vec!["css", "tailwind", "compose", "flutter"]
+    );
+    assert!(result.tokens.len() >= 12, "{:?}", result.tokens);
+    for name in [
+        "--color-brand",
+        "--space-3",
+        "--radius-lg",
+        "--font-size-base",
+    ] {
+        assert!(
+            result.tokens.iter().any(|token| token.name == name),
+            "extractor missed {name}: {:?}",
+            result
+                .tokens
+                .iter()
+                .map(|token| token.name.as_str())
+                .collect::<Vec<_>>()
+        );
+    }
+
+    let tokens_css = render_extracted_tokens_css(&result, "codebase:sample");
+    assert!(tokens_css.contains("--color-transparent: transparent;"));
+    assert!(tokens_css.contains("--space-0: 0px;"));
+    assert!(tokens_css.contains("[data-theme=\"dark\"] {"));
+    assert!(tokens_css.contains("--color-primary: #112233;"));
+
+    let doc = parse_tokens_css(&tokens_css);
+    assert!(doc.has_dark());
+
+    let artboard = render_artboard("Extracted <System>", "extracted", &tokens_css, "");
+    assert!(artboard.contains("&lt;System&gt;"));
+    assert!(!artboard.contains("<System>"));
+    assert!(artboard.contains("--color-brand-500: #3366ff;"));
+    assert!(artboard.contains("--color-brand: #2244cc;"));
+    assert!(artboard.contains("--space-0: 0px;"));
+
+    let report = check_artifact_strict(&artboard, &tokens_css);
+    assert_strict_clean("code-extraction artboard", &report);
+}

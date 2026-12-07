@@ -1,0 +1,41 @@
+# How loom works
+
+A small Rust CLI with three faces:
+
+- **Terminal**: a two-pane menu of your artifacts. Categories are on the left: design systems, artboards, docs, diagrams, other. The artifacts are on the right. `/` fuzzy-searches them, and `Enter` opens one in the browser. It lists and launches, nothing else.
+- **Browser**: every artifact is one HTML page. A design system opens as its rendered style guide: palette with swatches, hex and usage; typography at real sizes; spacing and radii; live components built from the tokens; and a light/dark toggle.
+- **Agents** — strict, deterministic subcommands (`context`, `check`, `rules`, `--json`, exit codes `0–4`) so coding agents can scaffold, gate, and compare systems without reading prose.
+
+Every design system lives in a global `~/.loom/` store. Nothing is written inside your repos.
+
+```text
+$ loom
+  ~/work/shop                                                    9 artifacts │ [menu]
+
+  ┌─ loom ──────────────────────────────────────────────────────────────────────────┐
+  │                                                                                 │
+  │  / to search                                                       9 artifacts  │
+  │─────────────────────────────────────────────────────────────────────────────────│
+  │    Everything        9 │   Design systems ──────────────────────────────────── │
+  │    Design systems    2 │   › Penny                                    2d ago  │
+  │    Artboards         4 │   › Stripe reference                         5d ago  │
+  │    Docs              2 │                                                       │
+  │    Diagrams          1 │   Artboards ───────────────────────────────────────── │
+  │    Other             0 │   › Checkout, three states     penny · shop  1h ago  │
+  │                        │   › Onboarding                 penny · shop  1d ago  │
+  │      ↑/↓ nav  |  ←/→ pane  |  / search  |  e expand  |  enter open  |  q quit  │
+  └─────────────────────────────────────────────────────────────────────────────────┘
+```
+
+The look follows the Grok Build TUI: a near-black ground, one light ink, greys for everything secondary, and a filled bar on the selected row. `NO_COLOR` turns the colors off. The menu is only a launcher. Agents create artifacts with `loom new`, and the visual truth is the page in the browser.
+
+## Install
+
+```bash
+cargo install --locked --git https://github.com/wreckage0907/loom   # builds the single `loom` binary
+cargo install --locked --path .                                    # or from a clone
+```
+
+Optional externals:
+
+- **`agent-browser`** — required only for `loom extract <url>` (live rendered-site harvest). Saved harvests still work offline with `--from-harvest`.

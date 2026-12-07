@@ -1,0 +1,62 @@
+# Install once per clone: `pre-commit install` (adds pre-commit, commit-msg and pre-push hooks).
+# Run everything: `pre-commit run --all-files` (this is what CI's lint job runs).
+default_install_hook_types: [pre-commit, commit-msg, pre-push]
+default_stages: [pre-commit]
+
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: trailing-whitespace
+        args: [--markdown-linebreak-ext=md]
+      - id: end-of-file-fixer
+      - id: mixed-line-ending
+        args: [--fix=lf]
+      - id: check-yaml
+      - id: check-toml
+      - id: check-merge-conflict
+      - id: check-added-large-files
+        args: [--maxkb=1024]
+      - id: detect-private-key
+      - id: check-case-conflict
+      - id: check-executables-have-shebangs
+      - id: check-shebang-scripts-are-executable
+        exclude: \.rs$ # `#![...]` inner attributes look like a shebang
+
+  - repo: https://github.com/shellcheck-py/shellcheck-py
+    rev: v0.11.0.1
+    hooks:
+      - id: shellcheck
+
+  - repo: local
+    hooks:
+      - id: cargo-fmt
+        name: cargo fmt
+        entry: cargo fmt --all -- --check
+        language: system
+        types: [rust]
+        pass_filenames: false
+      - id: cargo-clippy
+        name: cargo clippy
+        entry: cargo clippy --all-targets --locked -- -D warnings
+        language: system
+        types: [rust]
+        pass_filenames: false
+      - id: hygiene
+        name: comment and debug hygiene
+        entry: scripts/hygiene.sh
+        language: system
+        types: [rust]
+        pass_filenames: false
+      - id: commit-msg
+        name: conventional commit message
+        entry: scripts/commit-msg.sh
+        language: script
+        stages: [commit-msg]
+      - id: cargo-test
+        name: cargo test
+        entry: cargo test --locked
+        language: system
+        types_or: [rust, toml, html, css, javascript]
+        pass_filenames: false
+        stages: [pre-push]

@@ -1,0 +1,27 @@
+# Rust build artifacts
+/target
+
+# Node (legacy tooling / skill fixtures)
+node_modules/
+
+# Logs
+*.log
+
+# OS cruft
+.DS_Store
+
+# Python bytecode
+__pycache__/
+*.pyc
+
+# Patch/merge artifacts
+*.orig
+*.rej
+
+# Local-only working notes: the agent backlog, old plans, research and
+# lavish review pages. Kept on disk, never committed.
+/plans/
+/PLAN.md
+/reports/
+/research_notes/
+/.lavish/

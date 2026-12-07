@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" fill="none">
+  <rect width="512" height="512" rx="116" fill="#16130e"/>
+  <!-- three warp threads (ink) and three weft threads (amber), woven over/under -->
+  <g stroke-width="44" stroke-linecap="round">
+    <path d="M136 104v304" stroke="#f5efe6"/>
+    <path d="M256 104v304" stroke="#f5efe6"/>
+    <path d="M376 104v304" stroke="#f5efe6"/>
+    <path d="M88 176h336" stroke="#f59e0b"/>
+    <path d="M88 256h336" stroke="#f59e0b"/>
+    <path d="M88 336h336" stroke="#f59e0b"/>
+    <path d="M136 150v52" stroke="#16130e" stroke-width="72" stroke-linecap="butt"/>
+    <path d="M136 136v80" stroke="#f5efe6" stroke-linecap="butt"/>
+    <path d="M230 176h52" stroke="#16130e" stroke-width="72" stroke-linecap="butt"/>
+    <path d="M216 176h80" stroke="#f59e0b" stroke-linecap="butt"/>
+    <path d="M376 150v52" stroke="#16130e" stroke-width="72" stroke-linecap="butt"/>
+    <path d="M376 136v80" stroke="#f5efe6" stroke-linecap="butt"/>
+    <path d="M110 256h52" stroke="#16130e" stroke-width="72" stroke-linecap="butt"/>
+    <path d="M96 256h80" stroke="#f59e0b" stroke-linecap="butt"/>
+    <path d="M256 230v52" stroke="#16130e" stroke-width="72" stroke-linecap="butt"/>
+    <path d="M256 216v80" stroke="#f5efe6" stroke-linecap="butt"/>
+    <path d="M350 256h52" stroke="#16130e" stroke-width="72" stroke-linecap="butt"/>
+    <path d="M336 256h80" stroke="#f59e0b" stroke-linecap="butt"/>
+    <path d="M136 310v52" stroke="#16130e" stroke-width="72" stroke-linecap="butt"/>
+    <path d="M136 296v80" stroke="#f5efe6" stroke-linecap="butt"/>
+    <path d="M230 336h52" stroke="#16130e" stroke-width="72" stroke-linecap="butt"/>
+    <path d="M216 336h80" stroke="#f59e0b" stroke-linecap="butt"/>
+    <path d="M376 310v52" stroke="#16130e" stroke-width="72" stroke-linecap="butt"/>
+    <path d="M376 296v80" stroke="#f5efe6" stroke-linecap="butt"/>
+  </g>
+</svg>

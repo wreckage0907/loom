@@ -1,0 +1,264 @@
+//! Property tests for the pure core.
+//!
+//! Every block runs with a fixed seed and no failure persistence, so the same
+//! cases run on every machine and a failure reproduces exactly. Inputs are
+//! built from CSS and HTML fragments, so the lexer sees nesting, comments and
+//! quotes instead of mostly random ASCII.
+
+// Test helpers fail loudly by design; the no-panic lints guard shipped code.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use loom::core::artifact::{
+    artifact_id, page_title, parse_artifact_id, render_doc, validate_sidecar, Kind, Sidecar,
+};
+use loom::core::conformance::check_artifact_strict;
+use loom::core::css_lexer::{lex_css, lex_html};
+use loom::core::fuzzy::rank;
+use loom::core::names::{check_artifact_name, check_slug, is_safe_segment};
+use loom::core::normalize::{
+    extract_colors, extract_lengths, format_px, normalize_px, parse_color_string, parse_hex, Rgba,
+};
+use loom::core::tokens::{parse_tokens_css, rename_token_in_css};
+use proptest::prelude::*;
+use proptest::test_runner::{Config, RngSeed};
+use regex::Regex;
+
+fn config() -> Config {
+    Config {
+        cases: 512,
+        rng_seed: RngSeed::Fixed(0x100e),
+        failure_persistence: None,
+        ..Config::default()
+    }
+}
+
+const FRAGMENTS: &[&str] = &[
+    "{",
+    "}",
+    ":",
+    ";",
+    "/*",
+    "*/",
+    "\"",
+    "'",
+    "\\",
+    "(",
+    ")",
+    ",",
+    " ",
+    "\n",
+    "é",
+    "--a",
+    "--b-2",
+    "var(--a)",
+    "var(--a, #fff)",
+    "#fff",
+    "#0c0c0c",
+    "#12345",
+    "rgb(1, 2, 3)",
+    "rgba(0,0,0,.5)",
+    "hsl(200 50% 50%)",
+    "12px",
+    "1.5rem",
+    "-0px",
+    "0",
+    "color",
+    "padding",
+    ":root",
+    "@media (prefers-color-scheme: dark)",
+    "<style>",
+    "</style>",
+    "<div style=\"",
+    "\">",
+    "<!--",
+    "-->",
+    "<script>",
+    "</script>",
+    "<p>",
+    "gap",
+    "red",
+    "!important",
+];
+
+fn css_like() -> impl Strategy<Value = String> {
+    prop::collection::vec(prop::sample::select(FRAGMENTS), 0..60).prop_map(|parts| parts.concat())
+}
+
+fn assert_span(input: &str, start: usize, end: usize) -> Result<(), TestCaseError> {
+    prop_assert!(
+        start <= end && end <= input.len(),
+        "span {start}..{end} out of {}",
+        input.len()
+    );
+    prop_assert!(input.is_char_boundary(start) && input.is_char_boundary(end));
+    Ok(())
+}
+
+proptest! {
+    #![proptest_config(config())]
+
+    #[test]
+    fn slug_matches_reference_regex(s in "[a-z0-9./\\\\A-Z_ -]{0,70}") {
+        let reference = Regex::new("^[a-z0-9-]{1,64}$").unwrap();
+        prop_assert_eq!(check_slug(s.as_bytes()).is_ok(), reference.is_match(&s));
+    }
+
+    #[test]
+    fn artifact_name_matches_reference_regex(s in "[a-zA-Z0-9./\\\\_ é-]{0,130}") {
+        let reference = Regex::new("^[A-Za-z0-9_-]{1,128}$").unwrap();
+        prop_assert_eq!(check_artifact_name(s.as_bytes()).is_ok(), reference.is_match(&s));
+    }
+
+    #[test]
+    fn accepted_names_are_safe_segments(bytes in prop::collection::vec(any::<u8>(), 0..140)) {
+        if check_slug(&bytes).is_ok() || check_artifact_name(&bytes).is_ok() {
+            prop_assert!(is_safe_segment(&bytes));
+        }
+    }
+
+    #[test]
+    fn hex_round_trips(r: u8, g: u8, b: u8) {
+        let color = Rgba::new(r, g, b, 1.0);
+        prop_assert_eq!(parse_hex(&color.hex_of()), Some(color));
+        prop_assert_eq!(parse_color_string(&color.css_string()), Some(color));
+    }
+
+    #[test]
+    fn normalize_px_is_idempotent_and_finite(px in prop::num::f64::ANY) {
+        let once = normalize_px(px);
+        prop_assert!(once.is_finite());
+        prop_assert_eq!(normalize_px(once).to_bits(), once.to_bits());
+        let text = format_px(px);
+        prop_assert!(text.ends_with("px") && !text.starts_with("-0px"));
+    }
+
+    #[test]
+    fn color_and_length_parsers_are_total(input in css_like()) {
+        let _ = parse_color_string(&input);
+        let _ = extract_colors(&input, true);
+        let _ = extract_lengths(&input, 16.0);
+    }
+
+    #[test]
+    fn css_lexer_spans_stay_in_bounds(input in css_like()) {
+        let lexed = lex_css(&input);
+        for decl in &lexed.declarations {
+            assert_span(&input, decl.byte_start, decl.byte_end)?;
+        }
+        for comment in &lexed.standalone_comments {
+            assert_span(&input, comment.byte_start, comment.byte_end)?;
+        }
+    }
+
+    #[test]
+    fn html_lexer_is_total(input in css_like()) {
+        let lexed = lex_html(&input);
+        for region in &lexed.css_regions {
+            prop_assert!(region.byte_start <= input.len());
+        }
+    }
+
+    #[test]
+    fn rename_to_itself_is_identity(css in css_like()) {
+        prop_assert_eq!(rename_token_in_css(&css, "--a", "--a").0, css);
+    }
+
+    #[test]
+    fn rename_is_reversible(css in css_like()) {
+        let (renamed, count) = rename_token_in_css(&css, "--a", "--zz-new");
+        let (restored, back) = rename_token_in_css(&renamed, "--zz-new", "--a");
+        prop_assert_eq!(count, back);
+        prop_assert_eq!(restored, css);
+    }
+
+    #[test]
+    fn token_parser_is_total(css in css_like()) {
+        let doc = parse_tokens_css(&css);
+        prop_assert_eq!(doc.count(), doc.all_tokens().count());
+    }
+
+    #[test]
+    fn check_is_deterministic(artifact in css_like(), tokens in css_like()) {
+        let first = serde_json::to_string(&check_artifact_strict(&artifact, &tokens)).unwrap();
+        let second = serde_json::to_string(&check_artifact_strict(&artifact, &tokens)).unwrap();
+        prop_assert_eq!(first, second);
+    }
+
+    #[test]
+    fn artifact_ids_round_trip(kind in prop::sample::select(&Kind::STORED[..]), name in "[A-Za-z0-9_-]{1,40}") {
+        let id = artifact_id(kind, &name);
+        prop_assert_eq!(parse_artifact_id(&id), Some((kind, name.as_str())));
+    }
+
+    #[test]
+    fn parsed_artifact_ids_are_safe(text in "[a-z./_-]{0,30}") {
+        if let Some((kind, name)) = parse_artifact_id(&text) {
+            prop_assert!(kind.is_stored());
+            prop_assert!(is_safe_segment(name.as_bytes()));
+        }
+    }
+
+    #[test]
+    fn sidecars_round_trip_through_yaml(
+        kind in prop::sample::select(&Kind::STORED[..]),
+        title in "[A-Za-z0-9 :#'\"-]{1,60}",
+        label in "[a-z]{1,20}",
+        project in prop::option::of("/[a-z]{1,10}(/[a-z]{1,10}){0,3}"),
+        system in prop::option::of("[a-z0-9-]{1,20}"),
+    ) {
+        prop_assume!(!title.trim().is_empty());
+        let sidecar = Sidecar {
+            title,
+            kind,
+            label: (kind == Kind::Other).then_some(label),
+            project,
+            system,
+            created: "2026-12-07T10:00:00Z".to_string(),
+        };
+        prop_assert_eq!(validate_sidecar(&sidecar, kind), Ok(()));
+        let yaml = serde_yaml_ng::to_string(&sidecar).unwrap();
+        let back: Sidecar = serde_yaml_ng::from_str(&yaml).unwrap();
+        prop_assert_eq!(back, sidecar);
+    }
+
+    #[test]
+    fn doc_title_is_escaped_and_recoverable(title in "[A-Za-z0-9 <>&\"']{1,40}", markdown in css_like()) {
+        let html = render_doc(&title, &markdown);
+        prop_assert!(html.starts_with("<!doctype html>"));
+        let head = &html[..html.find("</title>").unwrap()];
+        let shown = &head[head.find("<title>").unwrap() + "<title>".len()..];
+        prop_assert!(!shown.contains('<') && !shown.contains('>'));
+        if title.chars().all(|c| c.is_ascii_alphanumeric() || c == ' ') && !title.trim().is_empty() {
+            let normalized = title.split_whitespace().collect::<Vec<_>>().join(" ");
+            prop_assert_eq!(page_title(&html), Some(normalized));
+        }
+    }
+
+    #[test]
+    fn fuzzy_results_contain_every_word_in_order(
+        query in "[a-z]{1,4}( [a-z]{1,3})?",
+        haystacks in prop::collection::vec("[a-zA-Z -]{0,30}", 0..20),
+    ) {
+        let ranked = rank(&query, &haystacks);
+        for (index, _) in &ranked {
+            let hay = haystacks[*index].to_lowercase();
+            for word in query.split_whitespace() {
+                let mut rest = hay.chars();
+                prop_assert!(word.chars().all(|ch| rest.any(|h| h == ch)), "{word:?} in {hay:?}");
+            }
+        }
+        for pair in ranked.windows(2) {
+            prop_assert!(pair[0].1 > pair[1].1 || (pair[0].1 == pair[1].1 && pair[0].0 < pair[1].0));
+        }
+        prop_assert_eq!(rank(&query, &haystacks), ranked);
+    }
+
+    #[test]
+    fn fuzzy_always_finds_the_query_itself(query in "[a-z]{1,10}", others in prop::collection::vec("[a-z]{0,10}", 0..10)) {
+        let mut haystacks = others;
+        haystacks.push(query.clone());
+        let last = haystacks.len() - 1;
+        prop_assert!(rank(&query, &haystacks).iter().any(|(index, _)| *index == last));
+        prop_assert_eq!(rank("", &haystacks).len(), haystacks.len());
+    }
+}
