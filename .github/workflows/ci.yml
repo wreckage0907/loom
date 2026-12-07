@@ -46,6 +46,38 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --locked
 
+  build:
+    name: Build (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --locked
+      - name: Smoke-test the release binary
+        shell: bash
+        env:
+          LOOM_HOME: ${{ runner.temp }}/loom-home
+        run: |
+          bin=target/release/loom
+          if [ -f "$bin.exe" ]; then bin="$bin.exe"; fi
+          "$bin" --version
+          "$bin" doctor
+          "$bin" init smoke
+          "$bin" new artboard board --system smoke --no-project
+          "$bin" check artboard/board
+          "$bin" extract --print-harvester > /dev/null
+      - uses: actions/upload-artifact@v7
+        with:
+          name: loom-${{ runner.os }}-${{ runner.arch }}
+          path: target/release/loom${{ runner.os == 'Windows' && '.exe' || '' }}
+          if-no-files-found: error
+          retention-days: 14
+
   commits:
     name: Conventional commits
     if: github.event_name == 'pull_request'
