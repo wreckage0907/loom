@@ -1,6 +1,7 @@
 //! `loom extract` — harvest from a URL, a codebase, or a saved harvest JSON.
 
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
@@ -27,8 +28,14 @@ pub(crate) struct ExtractRequest {
     pub dark: bool,
     pub code: bool,
     pub from_harvest: Option<PathBuf>,
+    pub print_harvester: bool,
     pub viewport: Option<String>,
     pub wait: Option<u64>,
+}
+
+#[derive(Debug, Serialize)]
+struct HarvesterOutput {
+    script: &'static str,
 }
 
 #[derive(Debug, Serialize)]
@@ -49,6 +56,9 @@ struct ExtractOutput {
 }
 
 pub(crate) fn run(store: &LoomStore, request: ExtractRequest, json: bool) -> Result<()> {
+    if request.print_harvester {
+        return print_harvester(json);
+    }
     let result = if let Some(path) = &request.from_harvest {
         extract_from_harvest(store, &request, path, json)
     } else if request.code || Path::new(&request.source).exists() {
@@ -59,11 +69,58 @@ pub(crate) fn run(store: &LoomStore, request: ExtractRequest, json: bool) -> Res
     result
 }
 
-fn read_harvest(path: &Path) -> Result<Harvest> {
-    let text = common::read_text(path, "harvest JSON")?;
-    serde_json::from_str::<Harvest>(&text).map_err(|err| {
+/// Print the in-page harvester so any browser tool can run it.
+fn print_harvester(json: bool) -> Result<()> {
+    if json {
+        return output::print_json(&HarvesterOutput {
+            script: harvest::DOM_TOKENS_JS,
+        });
+    }
+    print!("{}", harvest::DOM_TOKENS_JS);
+    Ok(())
+}
+
+/// `-` means the harvest JSON arrives on stdin.
+fn is_stdin(path: &Path) -> bool {
+    path.as_os_str() == "-"
+}
+
+fn harvest_label(path: &Path) -> String {
+    if is_stdin(path) {
+        "stdin".to_string()
+    } else {
+        path.display().to_string()
+    }
+}
+
+fn read_harvest_text(path: &Path) -> Result<String> {
+    if !is_stdin(path) {
+        return common::read_text(path, "harvest JSON");
+    }
+    let mut text = String::new();
+    std::io::stdin().read_to_string(&mut text).map_err(|err| {
+        LoomError::io(
+            "failed to read harvest JSON from stdin",
+            "Pipe the harvester's JSON in, for example `pbpaste | loom extract --from-harvest - --slug <slug>`.",
+            err,
+        )
+    })?;
+    if text.trim().is_empty() {
+        return Err(LoomError::usage(
+            "no harvest JSON on stdin",
+            "Run the script from `loom extract --print-harvester` in a browser and pipe its JSON to `loom extract --from-harvest - --slug <slug>`.",
+        ));
+    }
+    Ok(text)
+}
+
+fn parse_harvest(text: &str, label: &str) -> Result<Harvest> {
+    // Browser consoles and tools often hand back the harvester's JSON still
+    // string-encoded; unwrap it the same way agent-browser output is unwrapped.
+    let body = harvest::parse_eval_output(text).unwrap_or_else(|_| text.to_string());
+    serde_json::from_str::<Harvest>(&body).map_err(|err| {
         LoomError::config(
-            format!("invalid harvest JSON in `{}`: {err}", path.display()),
+            format!("invalid harvest JSON in `{label}`: {err}"),
             "Re-run the harvest, or fix the JSON so it matches the harvest schema.",
         )
     })
@@ -139,8 +196,9 @@ fn extract_from_harvest(
     path: &Path,
     json: bool,
 ) -> Result<()> {
-    let text = common::read_text(path, "harvest JSON")?;
-    let harvest = read_harvest(path)?;
+    let label = harvest_label(path);
+    let text = read_harvest_text(path)?;
+    let harvest = parse_harvest(&text, &label)?;
 
     let slug = request
         .slug
@@ -163,7 +221,7 @@ fn extract_from_harvest(
         SourceType::Url
     };
     let origin = if harvest.meta.url.trim().is_empty() {
-        Some(path.display().to_string())
+        Some(label.clone())
     } else {
         Some(harvest.meta.url.clone())
     };
@@ -182,7 +240,7 @@ fn extract_from_harvest(
         store,
         &slug,
         "harvest",
-        &path.display().to_string(),
+        &label,
         &guide.path,
         guide.check_pass,
         Some(cache),
@@ -371,14 +429,20 @@ fn extract_from_url(store: &LoomStore, request: &ExtractRequest, json: bool) -> 
         None => None,
     };
 
-    let screenshot_path = store.screenshot_path(&slug);
+    // The system folder may not exist yet, so the screenshot lands in the
+    // cache first and moves in once `prepare_system` has made the folder.
+    let theme = if request.dark { "dark" } else { "light" };
+    let staged_screenshot = store
+        .harvest_cache_dir()
+        .join(format!("{slug}-{theme}.png"));
     let mut options = HarvestOptions::new(&url);
     options.dark = request.dark;
     options.viewport = viewport;
     options.wait_ms = request.wait;
-    options.screenshot_path = Some(screenshot_path.clone());
+    options.screenshot_path = Some(staged_screenshot.clone());
 
-    let raw_json = harvest::harvest_url(&options)?;
+    let harvested = harvest::harvest_url(&options)?;
+    let raw_json = harvested.json;
     let harvest: Harvest = serde_json::from_str(&raw_json).map_err(|err| {
         LoomError::external_tool(
             "agent-browser",
@@ -387,7 +451,6 @@ fn extract_from_url(store: &LoomStore, request: &ExtractRequest, json: bool) -> 
         )
     })?;
 
-    let theme = if request.dark { "dark" } else { "light" };
     let cache = save_harvest_cache(store, &slug, theme, &raw_json)?;
 
     prepare_system(
@@ -406,8 +469,15 @@ fn extract_from_url(store: &LoomStore, request: &ExtractRequest, json: bool) -> 
         &store.load_global_config()?,
     )?;
 
-    let screenshot = screenshot_path
-        .is_file()
+    let screenshot_path = store.screenshot_path(&slug);
+    let screenshot_error = match harvested.screenshot_error {
+        Some(reason) => Some(reason),
+        None => move_file(&staged_screenshot, &screenshot_path).err(),
+    };
+    if let (Some(reason), false) = (&screenshot_error, json) {
+        eprintln!("note: no screenshot saved ({reason}); the tokens are unaffected");
+    }
+    let screenshot = (screenshot_error.is_none() && screenshot_path.is_file())
         .then(|| screenshot_path.display().to_string());
 
     finish(
@@ -423,6 +493,22 @@ fn extract_from_url(store: &LoomStore, request: &ExtractRequest, json: bool) -> 
         1,
         json,
     )
+}
+
+/// Move a file, falling back to copy and remove across filesystems.
+fn move_file(from: &Path, to: &Path) -> std::result::Result<(), String> {
+    if fs::rename(from, to).is_ok() {
+        return Ok(());
+    }
+    fs::copy(from, to).map_err(|err| {
+        format!(
+            "could not move {} to {}: {err}",
+            from.display(),
+            to.display()
+        )
+    })?;
+    let _ = fs::remove_file(from);
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]

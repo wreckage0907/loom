@@ -38,7 +38,7 @@ fn normalize_url(raw: &str) -> String {
 
 fn fresh_from_url(url: &str) -> Result<TokenMap> {
     let options = HarvestOptions::new(normalize_url(url));
-    let raw = harvest::harvest_url(&options)?;
+    let raw = harvest::harvest_url(&options)?.json;
     let harvest: Harvest = serde_json::from_str(&raw).map_err(|err| {
         LoomError::external_tool(
             "agent-browser",

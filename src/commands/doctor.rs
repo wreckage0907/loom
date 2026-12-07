@@ -262,7 +262,7 @@ pub(crate) fn run(store: &LoomStore, json: bool) -> Result<u8> {
         Err(_) => checks.push(warn(
             "agent-browser",
             "not installed",
-            "Install agent-browser to enable `loom extract <url>` (offline `--from-harvest` still works).",
+            "Install agent-browser (`npm install -g agent-browser && agent-browser install`) for `loom extract <url>`, or harvest with any browser tool via `loom extract --print-harvester` and `--from-harvest -`.",
         )),
     }
 

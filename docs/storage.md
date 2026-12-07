@@ -4,7 +4,7 @@
 ~/.loom/
 ├── loom.yaml                      # global SOT: viewer defaults, check mode,
 │                                  #   global Do/Don't rules, repo → system bindings
-├── cache/harvests/                # saved agent-browser harvest JSON
+├── cache/harvests/                # saved harvest JSON, from agent-browser or --from-harvest
 ├── cache/gallery/                 # generated comparison pages
 ├── artifacts/<kind>/              # kind ∈ artboard | doc | diagram | other
 │   ├── <name>.html                #   the page

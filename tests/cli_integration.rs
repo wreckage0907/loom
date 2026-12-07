@@ -1051,3 +1051,189 @@ fn bare_snapshot_counts_artifacts_by_kind() {
     let human = String::from_utf8_lossy(&human.get_output().stdout).to_string();
     assert!(human.contains("artifacts · doc 1 · other 1"), "{human}");
 }
+
+/// A stand-in `agent-browser` on `PATH`, so the URL route runs with no network
+/// and no real browser. Like the real tool, `screenshot` does not create
+/// missing parent directories.
+#[cfg(unix)]
+struct FakeAgentBrowser {
+    dir: TempDir,
+}
+
+#[cfg(unix)]
+impl FakeAgentBrowser {
+    fn new() -> Self {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().expect("fake agent-browser dir");
+        let script = dir.path().join("agent-browser");
+        fs::write(
+            &script,
+            r#"#!/bin/sh
+if [ "$1" = "--version" ]; then echo "agent-browser 0.0.0-fake"; exit 0; fi
+shift 2
+case "$1" in
+  screenshot)
+    if [ -n "$FAKE_AB_SCREENSHOT_FAIL" ]; then echo "screenshot broke" >&2; exit 1; fi
+    printf 'png' > "$2" || exit 1
+    ;;
+  eval)
+    cat > /dev/null
+    cat "$FAKE_AB_HARVEST"
+    ;;
+esac
+exit 0
+"#,
+        )
+        .expect("write fake agent-browser");
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755))
+            .expect("make fake agent-browser executable");
+        Self { dir }
+    }
+
+    fn path_env(&self) -> String {
+        format!("{}:/usr/bin:/bin", self.dir.path().display())
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn extract_from_url_saves_tokens_and_screenshot_for_a_new_system() {
+    let ws = Workspace::new();
+    let browser = FakeAgentBrowser::new();
+
+    let assert = ws
+        .run(&["extract", "https://example.com", "--slug", "ref", "--json"])
+        .env("PATH", browser.path_env())
+        .env("FAKE_AB_HARVEST", fixture("harvest.sample.json"))
+        .timeout(Duration::from_secs(30))
+        .assert()
+        .success();
+    let payload: Value = serde_json::from_slice(&assert.get_output().stdout).unwrap();
+
+    assert_eq!(payload["mode"], "url");
+    assert!(payload["tokens"].as_u64().unwrap() > 0, "{payload}");
+    let screenshot = ws.system_dir("ref").join("screenshot.png");
+    assert_eq!(payload["screenshot"], screenshot.display().to_string());
+    assert!(screenshot.is_file());
+    assert!(ws.system_dir("ref").join("tokens.css").is_file());
+    // The staged copy moved into the system; nothing is left in the cache.
+    assert!(!ws.loom_home().join("cache/harvests/ref-light.png").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_screenshot_does_not_fail_the_harvest() {
+    let ws = Workspace::new();
+    let browser = FakeAgentBrowser::new();
+
+    let assert = ws
+        .run(&["extract", "https://example.com", "--slug", "ref"])
+        .env("PATH", browser.path_env())
+        .env("FAKE_AB_HARVEST", fixture("harvest.sample.json"))
+        .env("FAKE_AB_SCREENSHOT_FAIL", "1")
+        .timeout(Duration::from_secs(30))
+        .assert()
+        .success();
+    let stderr = String::from_utf8_lossy(&assert.get_output().stderr);
+    assert!(stderr.contains("no screenshot saved"), "{stderr}");
+    assert!(stderr.contains("screenshot broke"), "{stderr}");
+    assert!(ws.system_dir("ref").join("tokens.css").is_file());
+    assert!(!ws.system_dir("ref").join("screenshot.png").exists());
+
+    let payload = {
+        let assert = ws
+            .run(&["extract", "https://example.com", "--slug", "ref", "--json"])
+            .env("PATH", browser.path_env())
+            .env("FAKE_AB_HARVEST", fixture("harvest.sample.json"))
+            .env("FAKE_AB_SCREENSHOT_FAIL", "1")
+            .timeout(Duration::from_secs(30))
+            .assert()
+            .success();
+        serde_json::from_slice::<Value>(&assert.get_output().stdout).unwrap()
+    };
+    assert!(payload.get("screenshot").is_none(), "{payload}");
+}
+
+#[test]
+fn extract_without_agent_browser_offers_both_routes_and_writes_nothing() {
+    let ws = Workspace::new();
+    let empty_path = tempfile::tempdir().unwrap();
+
+    let assert = ws
+        .run(&["extract", "https://example.com", "--slug", "ref", "--json"])
+        .env("PATH", empty_path.path())
+        .assert()
+        .code(4);
+    let payload: Value = serde_json::from_slice(&assert.get_output().stdout).unwrap();
+    let error = &payload["error"];
+    assert_eq!(error["kind"], "external_tool");
+    let message = error["message"].as_str().unwrap();
+    assert!(message.contains("not installed"), "{message}");
+    let fix = error["fix"].as_str().unwrap();
+    assert!(fix.contains("npm install -g agent-browser"), "{fix}");
+    assert!(fix.contains("--print-harvester"), "{fix}");
+    assert!(fix.contains("--from-harvest -"), "{fix}");
+    assert!(!ws.system_dir("ref").exists());
+}
+
+#[test]
+fn print_harvester_prints_the_in_page_script() {
+    let ws = Workspace::new();
+
+    let assert = ws.run(&["extract", "--print-harvester"]).assert().success();
+    let script = String::from_utf8_lossy(&assert.get_output().stdout).to_string();
+    assert!(script.contains("getComputedStyle"), "{script}");
+    assert!(script.contains("JSON.stringify"), "{script}");
+
+    let payload = ws.success_json(&["extract", "--print-harvester", "--json"]);
+    assert_eq!(payload["script"].as_str().unwrap(), script);
+
+    ws.run(&["extract", "https://example.com", "--print-harvester"])
+        .assert()
+        .code(2);
+    ws.run(&["extract"]).assert().code(2);
+}
+
+#[test]
+fn from_harvest_stdin_accepts_plain_and_quoted_json() {
+    let ws = Workspace::new();
+    let text = read(fixture("harvest.sample.json"));
+
+    let assert = ws
+        .run(&[
+            "extract",
+            "--from-harvest",
+            "-",
+            "--slug",
+            "plain",
+            "--json",
+        ])
+        .write_stdin(text.clone())
+        .assert()
+        .success();
+    let payload: Value = serde_json::from_slice(&assert.get_output().stdout).unwrap();
+    assert_eq!(payload["mode"], "harvest");
+    assert_eq!(payload["source"], "stdin");
+    let plain = read(ws.system_dir("plain").join("tokens.css"));
+    assert!(plain.contains("--color-accent-1: #635bff;"), "{plain}");
+
+    // Browser consoles hand the harvester's result back as a quoted string.
+    let quoted = serde_json::to_string(&text).unwrap();
+    ws.run(&["extract", "--from-harvest", "-", "--slug", "quoted"])
+        .write_stdin(quoted)
+        .assert()
+        .success();
+    assert_eq!(read(ws.system_dir("quoted").join("tokens.css")), plain);
+
+    ws.run(&["extract", "--from-harvest", "-", "--slug", "empty"])
+        .write_stdin("  \n")
+        .assert()
+        .code(2);
+    ws.run(&["extract", "--from-harvest", "-", "--slug", "junk"])
+        .write_stdin("not json")
+        .assert()
+        .code(2);
+    assert!(!ws.system_dir("empty").exists());
+    assert!(!ws.system_dir("junk").exists());
+}
