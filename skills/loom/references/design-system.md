@@ -15,6 +15,8 @@ Choose the source by what the user has:
 | A token file or an older system | `loom import <path> --slug <slug>` | Whatever the file holds |
 | Nothing yet | `loom init <slug>` | A clean starter to shape by hand |
 
+No `agent-browser`, or you have your own browser tool (Playwright, a browser MCP)? Run the script from `loom extract --print-harvester` in the page and pipe the JSON it returns to `loom extract --from-harvest - --slug <slug>`. For the dark scheme, emulate `prefers-color-scheme: dark` before running it and add `--dark`. The exit-4 error from `loom extract <url>` says the same.
+
 Code beats a URL whenever both exist. A URL can confirm what renders, but it cannot replace the source. For code formats loom does not parse, follow `extraction.md` and write `tokens.css` yourself.
 
 Before you promote any value to a token or a rule, it needs three proofs:

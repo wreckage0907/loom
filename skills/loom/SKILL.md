@@ -59,6 +59,8 @@ Pick the recipe for the request, then read its reference before starting.
 loom context [slug] --json               # tokens, rules, recipes, artifacts: read before on-system HTML
 loom component [name] [--css|--html]     # list recipes, print one, or the whole CSS bundle
 loom extract <url|path> --slug <slug>    # tokens from a live site (agent-browser) or a codebase
+loom extract --print-harvester           # the in-page harvester, for any other browser tool
+loom extract --from-harvest - --slug s   # tokens from that harvester's JSON on stdin
 loom init <slug> | loom import <path>    # a starter system, or an existing token file
 loom use <slug>                          # bind the current project to a system
 loom gallery <slug> <slug>...            # candidate systems side by side

@@ -38,4 +38,4 @@ cargo install --locked --path .                                    # or from a c
 
 Optional externals:
 
-- **`agent-browser`** — required only for `loom extract <url>` (live rendered-site harvest). Saved harvests still work offline with `--from-harvest`.
+- **`agent-browser`** — used by `loom extract <url>` (live rendered-site harvest). Install it with `npm install -g agent-browser && agent-browser install`. Without it, harvest with any browser tool: `loom extract --print-harvester` prints the script and `loom extract --from-harvest -` reads its JSON ([details](commands.md#extract-with-any-browser-tool)).

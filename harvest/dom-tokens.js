@@ -1,5 +1,9 @@
 // harvest/dom-tokens.js — the in-page token harvester.
-// Injected via: agent-browser eval --stdin < harvest/dom-tokens.js
+// Run it in the page with any browser tool: `loom extract <url>` pipes it to
+// `agent-browser eval --stdin`; elsewhere use Playwright's page.evaluate, a
+// DevTools console, or an agent's browser tool, and pipe the JSON it returns
+// to `loom extract --from-harvest - --slug <slug>`. Emulate a dark colour
+// scheme first and add `--dark` to harvest the dark theme.
 // Tallies computed styles ACROSS THE WHOLE DOM in-page and returns compact
 // frequency maps — the agent never sees per-element styles, only counts.
 // Output is JSON (few KB): 8 maps capped at 40 entries each, sorted by count.

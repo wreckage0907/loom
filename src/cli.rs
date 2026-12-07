@@ -113,8 +113,9 @@ pub enum Command {
 
     /// Harvest tokens from a URL, a codebase, or a saved harvest JSON.
     Extract {
-        /// Site URL, code path, or harvest source (ignored with --from-harvest).
-        source: String,
+        /// Site URL or code path (not needed with --from-harvest or --print-harvester).
+        #[arg(required_unless_present_any = ["from_harvest", "print_harvester"])]
+        source: Option<String>,
         /// Target system slug.
         #[arg(long)]
         slug: Option<String>,
@@ -124,9 +125,12 @@ pub enum Command {
         /// Force codebase extraction even when `source` does not exist yet.
         #[arg(long)]
         code: bool,
-        /// Build tokens from a saved harvest JSON file (offline re-aggregation).
+        /// Build tokens from a harvest JSON file, or `-` for stdin (from any browser tool).
         #[arg(long)]
         from_harvest: Option<PathBuf>,
+        /// Print the in-page harvester script, to run in a browser tool other than agent-browser.
+        #[arg(long, conflicts_with_all = ["source", "slug", "dark", "code", "from_harvest", "viewport", "wait"])]
+        print_harvester: bool,
         /// Browser viewport as `WIDTHxHEIGHT` (extract from URL only).
         #[arg(long)]
         viewport: Option<String>,

@@ -19,6 +19,7 @@ use loom::core::normalize::{
     extract_colors, extract_lengths, format_px, normalize_px, parse_color_string, parse_hex, Rgba,
 };
 use loom::core::tokens::{parse_tokens_css, rename_token_in_css};
+use loom::harvest::parse_eval_output;
 use proptest::prelude::*;
 use proptest::test_runner::{Config, RngSeed};
 use regex::Regex;
@@ -96,6 +97,28 @@ fn assert_span(input: &str, start: usize, end: usize) -> Result<(), TestCaseErro
 
 proptest! {
     #![proptest_config(config())]
+
+    /// Harvest JSON comes back the same however many times a browser tool
+    /// string-encoded it, so `--from-harvest -` takes console output as is.
+    #[test]
+    fn harvest_json_survives_string_encoding(
+        url in ".{0,40}",
+        color in ".{0,20}",
+        count in 0u32..10_000,
+        layers in 0usize..=3,
+    ) {
+        let value = serde_json::json!({
+            "meta": { "url": url },
+            "colors": [[color, count]],
+        });
+        let mut encoded = value.to_string();
+        for _ in 0..layers {
+            encoded = serde_json::to_string(&encoded).unwrap();
+        }
+        let decoded = parse_eval_output(&encoded).unwrap();
+        let reparsed: serde_json::Value = serde_json::from_str(&decoded).unwrap();
+        prop_assert_eq!(reparsed, value);
+    }
 
     #[test]
     fn slug_matches_reference_regex(s in "[a-z0-9./\\\\A-Z_ -]{0,70}") {

@@ -12,7 +12,7 @@
 | `loom use <slug>` | Bind the current directory (or `--dir`) to a system |
 | `loom check <file\|kind/name>` | Strict purity gate: token pools + YAML deterministic rules (`--lenient` / `--strict`). A stored artifact is checked against the system in its sidecar |
 | `loom rules [slug]` | Render merged Do/Don't rules (read-only) |
-| `loom extract <url\|path>` | Harvest tokens from a live site, codebase, or saved harvest (`--dark`, `--code`, `--from-harvest`, `--viewport WxH`, `--wait ms`) |
+| `loom extract <url\|path>` | Harvest tokens from a live site, codebase, or saved harvest (`--dark`, `--code`, `--from-harvest <file\|->`, `--print-harvester`, `--viewport WxH`, `--wait ms`) |
 | `loom init [slug]` | Blank starter system with tokens + style guide |
 | `loom import <path>` | Copy a legacy `~/.design-studio` system or token file into the store |
 | `loom rename <old> <new>` | Rename a slug, or a token when `old` starts with `--` (`--token`, `--system`) |
@@ -38,6 +38,23 @@ loom open cand-b                       # inspect the rendered style guide
 ```
 
 `loom gallery` shows each candidate's mini palette strip, type specimen, and component preview on one page. `loom use` writes the binding to the global config; it never adds a file to the repo.
+
+`--dark` harvests the dark colour scheme and merges it into the system as a dark block, so run it after the light extract: `loom extract stripe.com --slug cand-a --dark`.
+
+## Extract with any browser tool
+
+`loom extract <url>` drives [agent-browser](https://github.com/vercel-labs/agent-browser). Without it, or with another tool you already use, run loom's harvester yourself and pipe the result back:
+
+```bash
+loom extract --print-harvester > harvester.js    # the in-page script (--json wraps it as {"script": ...})
+# run harvester.js in the page: Playwright's page.evaluate, a DevTools console,
+# an agent's browser tool. It returns one JSON string.
+pbpaste | loom extract --from-harvest - --slug cand-a
+```
+
+`--from-harvest -` reads stdin and accepts the JSON as is or still string-encoded, as consoles print it. For the dark theme, switch the page to a dark colour scheme before running the script and add `--dark`.
+
+The screenshot `loom extract <url>` saves to `systems/<slug>/screenshot.png` is provenance only. If it can't be taken, the harvest still succeeds, a note goes to stderr, and the `--json` payload leaves `screenshot` out.
 
 ## Artifacts
 

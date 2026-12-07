@@ -3,9 +3,14 @@
 //! The in-page harvester (`harvest/dom-tokens.js`) is embedded at compile time
 //! and piped to `agent-browser eval --stdin`. A [`BrowserSessionGuard`] makes
 //! sure the named browser session is closed **even when a mid-run command
-//! fails** — the v0.1 extract command leaked sessions on error.
+//! fails**, so a failed harvest never leaks a session.
+//!
+//! The harvester is plain in-page JavaScript, so any other browser tool can
+//! run it too: `loom extract --print-harvester` prints it and
+//! `loom extract --from-harvest -` reads the result from stdin.
 
-use std::io::Write;
+use std::fs;
+use std::io::{ErrorKind, Write};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
@@ -17,7 +22,28 @@ pub const DOM_TOKENS_JS: &str = include_str!("../harvest/dom-tokens.js");
 pub const DEFAULT_SESSION_ID: &str = "loom";
 pub const DEFAULT_AGENT_BROWSER_BIN: &str = "agent-browser";
 
-const AGENT_BROWSER_FIX: &str = "Install agent-browser or check PATH";
+/// The route that needs no agent-browser at all, shared by every fix hint.
+const ANY_BROWSER_ROUTE: &str = "or run the script from `loom extract --print-harvester` in any browser and pipe its JSON to `loom extract --from-harvest - --slug <slug>`";
+
+fn missing_fix() -> String {
+    format!(
+        "Install agent-browser (`npm install -g agent-browser && agent-browser install`), {ANY_BROWSER_ROUTE}."
+    )
+}
+
+fn failed_fix() -> String {
+    format!("Retry, add `--wait <ms>` for slow pages, {ANY_BROWSER_ROUTE}.")
+}
+
+/// What a live harvest produced.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Harvested {
+    /// The harvester's JSON, with any double encoding removed.
+    pub json: String,
+    /// Why the requested screenshot was not saved. A screenshot is provenance
+    /// only, so its failure never fails the harvest.
+    pub screenshot_error: Option<String>,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HarvestOptions {
@@ -123,8 +149,25 @@ fn external_error(bin: &str, message: impl Into<String>) -> LoomError {
     LoomError::external_tool(
         "agent-browser",
         format!("{message} (tried `{bin}`)"),
-        AGENT_BROWSER_FIX,
+        failed_fix(),
     )
+}
+
+fn missing_error(bin: &str, message: impl Into<String>) -> LoomError {
+    let message = message.into();
+    LoomError::external_tool(
+        "agent-browser",
+        format!("{message} (tried `{bin}`)"),
+        missing_fix(),
+    )
+}
+
+fn spawn_error(bin: &str, what: &str, error: &std::io::Error) -> LoomError {
+    if error.kind() == ErrorKind::NotFound {
+        missing_error(bin, "agent-browser is not installed or not on PATH")
+    } else {
+        external_error(bin, format!("could not run {what}: {error}"))
+    }
 }
 
 /// Run an `agent-browser` subcommand in a named session and return stdout.
@@ -134,7 +177,7 @@ fn run_agent_browser(bin: &str, session_id: &str, args: &[String]) -> Result<Str
         .arg(session_id)
         .args(args)
         .output()
-        .map_err(|error| external_error(bin, format!("could not run agent-browser: {error}")))?;
+        .map_err(|error| spawn_error(bin, "agent-browser", &error))?;
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -166,9 +209,7 @@ fn run_eval(bin: &str, session_id: &str, script: &str) -> Result<String> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|error| {
-            external_error(bin, format!("could not run agent-browser eval: {error}"))
-        })?;
+        .map_err(|error| spawn_error(bin, "agent-browser eval", &error))?;
 
     if let Some(mut stdin) = child.stdin.take() {
         stdin.write_all(script.as_bytes()).map_err(|error| {
@@ -203,9 +244,10 @@ fn run_eval(bin: &str, session_id: &str, script: &str) -> Result<String> {
 
 /// Harvest computed styles from a live URL.
 ///
-/// Returns a clean JSON string (the harvester result, with any double JSON
-/// encoding removed). The browser session is always closed before returning.
-pub fn harvest_url(opts: &HarvestOptions) -> Result<String> {
+/// Returns the harvester's JSON (with any double encoding removed) and, when a
+/// screenshot was requested but could not be saved, why. The browser session
+/// is always closed before returning.
+pub fn harvest_url(opts: &HarvestOptions) -> Result<Harvested> {
     let bin = opts.resolved_bin();
     let session_id = opts.resolved_session();
 
@@ -249,19 +291,39 @@ pub fn harvest_url(opts: &HarvestOptions) -> Result<String> {
         run_agent_browser(bin, session_id, &["wait".to_string(), wait_ms.to_string()])?;
     }
 
-    if let Some(path) = &opts.screenshot_path {
-        run_agent_browser(
-            bin,
-            session_id,
-            &[
-                "screenshot".to_string(),
-                path.to_string_lossy().into_owned(),
-            ],
-        )?;
-    }
+    let screenshot_error = opts
+        .screenshot_path
+        .as_ref()
+        .and_then(|path| save_screenshot(bin, session_id, path).err());
 
     let raw = run_eval(bin, session_id, DOM_TOKENS_JS)?;
-    parse_eval_output(&raw)
+    Ok(Harvested {
+        json: parse_eval_output(&raw)?,
+        screenshot_error,
+    })
+}
+
+/// Save the page screenshot, creating its folder first: agent-browser does
+/// not create missing parent directories.
+fn save_screenshot(
+    bin: &str,
+    session_id: &str,
+    path: &std::path::Path,
+) -> std::result::Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|error| format!("could not create {}: {error}", parent.display()))?;
+    }
+    run_agent_browser(
+        bin,
+        session_id,
+        &[
+            "screenshot".to_string(),
+            path.to_string_lossy().into_owned(),
+        ],
+    )
+    .map(|_| ())
+    .map_err(|error| error.to_string())
 }
 
 /// Normalise `agent-browser eval` stdout.
@@ -325,11 +387,11 @@ fn check_binary_available(bin: &str) -> Result<String> {
     let output = Command::new(bin)
         .arg("--version")
         .output()
-        .map_err(|error| external_error(bin, format!("could not run agent-browser: {error}")))?;
+        .map_err(|error| spawn_error(bin, "agent-browser", &error))?;
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(external_error(
+        return Err(missing_error(
             bin,
             format!(
                 "`agent-browser --version` failed ({}): {}",
@@ -396,7 +458,24 @@ mod tests {
         let error = parse_eval_output("not json").unwrap_err();
         assert_eq!(error.kind(), "external_tool");
         assert_eq!(error.exit_code(), 4);
-        assert!(error.fix_hint().contains("Install agent-browser"));
+        assert!(error.fix_hint().contains("--print-harvester"));
+    }
+
+    #[test]
+    fn a_missing_binary_says_so_and_offers_the_any_browser_route() {
+        let error = check_binary_available("loom-definitely-missing-binary").unwrap_err();
+        assert_eq!(error.kind(), "external_tool");
+        assert_eq!(error.exit_code(), 4);
+        assert!(error.to_string().contains("not installed"), "{error}");
+        assert!(error.fix_hint().contains("npm install -g agent-browser"));
+        assert!(error.fix_hint().contains("--from-harvest -"));
+    }
+
+    #[test]
+    fn a_failed_command_does_not_claim_the_tool_is_missing() {
+        let error = external_error("agent-browser", "`agent-browser open` failed");
+        assert!(!error.fix_hint().contains("npm install"));
+        assert!(error.fix_hint().contains("--wait"));
     }
 
     #[test]
