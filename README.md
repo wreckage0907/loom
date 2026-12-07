@@ -3,209 +3,155 @@
 </p>
 
 <p align="center">
-  <img alt="Version 0.1.0" src="https://img.shields.io/badge/version-0.1.0-d97706?style=flat-square">
-  <img alt="Rust 2021" src="https://img.shields.io/badge/Rust-2021-2c2a26?style=flat-square&logo=rust">
-  <img alt="License MIT" src="https://img.shields.io/badge/license-MIT-green?style=flat-square">
+  <a href="https://github.com/wreckage0907/loom/releases"><img alt="Latest release" src="https://img.shields.io/github/v/release/wreckage0907/loom?style=flat-square&color=d97706"></a>
+  <a href="https://github.com/wreckage0907/loom/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/wreckage0907/loom/ci.yml?branch=main&style=flat-square&label=ci"></a>
+  <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-2c2a26?style=flat-square"></a>
 </p>
 
 <p align="center">
-  <samp>
-    A Rust CLI that keeps your design systems in one global store,<br>
-    renders each as a style guide, and fails any artifact that strays off its tokens.
-  </samp>
+  <a href="#install">Install</a> ·
+  <a href="#a-five-minute-tour">Tour</a> ·
+  <a href="docs/commands.md">Commands</a> ·
+  <a href="docs/agent-contract.md">Agent contract</a> ·
+  <a href="CHANGELOG.md">Changelog</a>
 </p>
+
+loom keeps your design systems in one place on your machine, and fails any HTML page that uses a colour or a size the system doesn't have.
+
+**Your agents make the pages.** Artboards of an app's screens, docs, diagrams, moodboards. An agent writes them through the CLI and the bundled skill, from the system's tokens and its real component recipes.
+
+**loom checks every one.** `loom check` traces each colour and length to a token, an alpha blend of one, or a gap you declared out loud. There's no model in the loop and no screenshot diffing: the same page gets the same verdict on any machine.
+
+**You just browse.** Run `loom` in a project to see everything made for it. <kbd>Enter</kbd> opens a page in your browser.
 
 <p align="center">
-  <img src="docs/images/style-guide.png" width="88%" alt="The rendered Frappe UI style guide: check PASS badge, token counts, dark toggle and the palette grid">
+  <img src="docs/images/menu.gif" alt="The loom menu: categories with counts on the left, artifacts grouped by kind on the right, then a fuzzy search" width="100%">
 </p>
 
-<samp>
-
-> A loom weaves many threads into one fabric: many source systems, one canonical token set, one strict gate. The terminal is a switchboard, not a dashboard.
-
-</samp>
-
-<br>
-
-# ⚙️ Installation
-
-<table>
-<tr>
-<td width="50%" valign="top">
-
-<samp>
-
-**📝 Prerequisites**
-
-1. **Rust** stable, with `cargo`
-2. A browser, for style guides and galleries
-
-<br>
-
-**🔮 Optional**
-
-- `agent-browser`: only for `loom extract <url>`
-
-</samp>
-
-</td>
-<td width="50%" valign="top">
-
-<samp>
-
-**🪴 Usage**
-
-1. Install the binary:
-
-       cargo install --locked --git https://github.com/wreckage0907/loom
-
-   or download a macOS (Apple silicon) build from [Releases](https://github.com/wreckage0907/loom/releases).
-
-2. Give your agents the skill:
-
-       git clone --depth 1 https://github.com/wreckage0907/loom
-       cp -r loom/skills/loom ~/.agents/skills/
-
-3. Check the setup:
-
-       loom doctor
-
-</samp>
-
-</td>
-</tr>
-</table>
-
-<br>
-
-# ✨ Features
-
-<table>
-  <tr>
-    <td width="50%" valign="top"><samp>
-      <b>Extract from anything</b>
-      <br><br>
-      Live sites (rendered, light and dark), codebases, token files or a saved harvest become one canonical <code>tokens.css</code>. Re-extract later and <code>loom diff</code> shows what moved before anything is overwritten.
-    </samp></td>
-    <td width="50%" valign="top"><samp>
-      <b>A style guide you can look at</b>
-      <br><br>
-      <code>loom open</code> renders the palette, type at real sizes, spacing, radii and components, with a light/dark toggle. The page gates itself and shows its own PASS/FAIL badge.
-    </samp></td>
-  </tr>
-  <tr>
-    <td width="50%" valign="top"><samp>
-      <b>Real components, not lookalikes</b>
-      <br><br>
-      A system can ship recipes copied from its component library's source, built only from its tokens. Every new artboard starts with them, so a button is reused rather than redrawn.
-    </samp></td>
-    <td width="50%" valign="top"><samp>
-      <b>A strict gate</b>
-      <br><br>
-      <code>loom check</code> traces every colour and length to a token, an alpha blend of one, or a declared gap with a visible legend entry. YAML Do/Don't rules run in the same pass; anything else exits 1.
-    </samp></td>
-  </tr>
-  <tr>
-    <td width="50%" valign="top"><samp>
-      <b>Built for agents</b>
-      <br><br>
-      <code>loom context --json</code> hands over tokens, rules and recipes in one call. Every command takes <code>--json</code>, failures share one envelope, and exit codes 0–4 mean the same thing everywhere.
-    </samp></td>
-    <td width="50%" valign="top"><samp>
-      <b>Zero repo pollution</b>
-      <br><br>
-      Systems, artifacts and project bindings live in <code>~/.loom/</code>. <code>loom use</code> binds a directory by path, so nothing is written into your repos.
-    </samp></td>
-  </tr>
-</table>
-
-<br>
-
-# 📱 Preview
-
-<table>
-  <tr>
-    <td width="33%"><img src="docs/images/components-light.png" alt="Text input recipe specimens in the light theme"></td>
-    <td width="33%"><img src="docs/images/components-dark.png" alt="The same text input specimens in the dark theme"></td>
-    <td width="33%"><img src="docs/images/gallery.png" alt="Gallery comparing Frappe UI and Penny side by side"></td>
-  </tr>
-  <tr>
-    <td width="33%" align="center" valign="top"><samp>
-      <b>Component recipes</b>
-      <br><br>
-      Every variant, size and state, with the real import beside it.
-    </samp></td>
-    <td width="33%" align="center" valign="top"><samp>
-      <b>Dark theme</b>
-      <br><br>
-      The same specimens, flipped by the system's own dark tokens.
-    </samp></td>
-    <td width="33%" align="center" valign="top"><samp>
-      <b>Gallery</b>
-      <br><br>
-      Candidate systems side by side; pick one and <code>loom use</code> it.
-    </samp></td>
-  </tr>
-</table>
-
-<br>
-
-# 🚀 Getting started
-
-<samp>
-
-| | Step | What happens |
-|---|---|---|
-| **1** | `loom extract stripe.com --slug cand-a` | Harvests the rendered site into `~/.loom/systems/cand-a/`. |
-| **2** | `loom gallery cand-a cand-b` | Opens the candidates side by side in the browser. |
-| **3** | `loom use cand-b` | Binds the current directory to the winner. |
-| **4** | `loom context --json` | Gives an agent the tokens, rules and component recipes. |
-| **5** | `loom new artboard checkout --open` | Scaffolds `~/.loom/artifacts/artboard/checkout.html` with the recipes inlined. |
-| **6** | `loom check artboard/checkout` | Gates the result; exit 0 means every value traces to the system. |
-
-A colour that isn't in the system fails the gate, with the fix:
+## Install
 
 ```sh
-loom check card.html --system penny
+cargo install --locked --git https://github.com/wreckage0907/loom
 ```
 
+Or download a macOS (Apple silicon) build from [Releases](https://github.com/wreckage0907/loom/releases). Then give your agent the skill and check the setup:
+
+```sh
+git clone --depth 1 https://github.com/wreckage0907/loom
+cp -r loom/skills/loom ~/.agents/skills/    # or your harness's skills directory
+loom doctor
+```
+
+`loom extract <url>` drives a real browser through the optional [agent-browser](https://github.com/vercel-labs/agent-browser). Without it, harvest with any browser tool you already have ([how](docs/commands.md#extract-with-any-browser-tool)). Everything else works offline.
+
+## A five-minute tour
+
+### 1. Get a design system
+
+Start from a blank one, or pull one out of something that already exists:
+
+```sh
+loom init acme                                  # a clean starter system
+loom extract ./my-app --slug app                # a codebase or a token file
+loom extract https://stripe.com --slug ref      # a live site; add --dark to merge its dark theme
+```
+
+`loom open acme` renders the system as a style guide: palette, type at real sizes, spacing, radii and components, with a light/dark toggle. The page gates itself and wears its own PASS badge.
+
+<p align="center">
+  <img src="docs/images/style-guide.png" alt="A rendered style guide with a PASS badge, token counts, a dark toggle and the palette grid" width="88%">
+</p>
+
+A system can also ship **component recipes**: HTML and CSS copied from your component library, built only from its tokens. Every new artboard starts with them, so a button is reused instead of redrawn.
+
+<p align="center">
+  <img src="docs/images/components-light.png" alt="Text input recipe specimens in the light theme" width="49%">
+  <img src="docs/images/components-dark.png" alt="The same specimens in the dark theme" width="49%">
+</p>
+
+### 2. Bind a project and hand it to your agent
+
+```sh
+cd ~/work/tasks-app
+loom use acme          # remembered in ~/.loom; nothing is written to the repo
+loom context --json    # tokens, rules and recipes in one call
+```
+
+With the skill installed, you just ask: *"make an artboard of the tasks screens on loom"*.
+
+### 3. The agent builds pages from the system
+
+```sh
+loom new artboard tasks --title "Tasks, three screens"
+```
+
+The scaffold already holds the tokens, the recipes and a legend. The agent fills in the frames:
+
+<p align="center">
+  <img src="docs/images/artboard.png" alt="Three phone screens of a to-do app: Today, a task's detail, and an empty Upcoming list" width="100%">
+</p>
+
+<p align="center"><sub>The <a href="skills/loom/examples/tasks-artboard.html">example artboard</a> that ships with the skill, built on <code>loom init</code>'s starter system.</sub></p>
+
+Docs, diagrams and anything else work the same way: `loom new doc notes --from notes.md`, `loom new diagram order-states`, `loom new other mood --label moodboard`.
+
+### 4. Gate it
+
+```sh
+loom check artboard/tasks
+```
+
+A colour that isn't in the system fails, and the failure says how to fix it:
+
 ```text
-loom check · card.html · system penny
+loom check · card.html · system acme
 ● FAIL  mode: strict
-declarations: 3 · colors: 1 · lengths: 2 · rules: 1
+declarations: 3 · colors: 1 · lengths: 0 · rules: 1
 violations (1):
-  line 2 · color = #2b6cb0 — OFF-SYSTEM color  #2b6cb0 (line 2, color — #2b6cb0)
+  line 3 · color = #2b6cb0 — OFF-SYSTEM color  #2b6cb0 (line 3, color — #2b6cb0)
     fix: Use a color from tokens.css, express it as an alpha blend of an existing color, or declare a gap with a matching legend entry.
 ```
 
-</samp>
+Exit `0` means every value traces to the system. YAML Do/Don't rules run in the same pass. Add `--json` and an agent gets the same verdict as data.
 
-<br>
+### 5. Compare candidates
 
-# 📚 Docs
+More than one system in the running? Put them side by side, then bind the winner:
 
-<samp>
+```sh
+loom gallery acme app
+loom use app
+```
+
+<p align="center">
+  <img src="docs/images/gallery.png" alt="The gallery comparing the Acme starter with a system extracted from a codebase: palette strips, type, radii, spacing and a component preview" width="88%">
+</p>
+
+## Highlights
+
+- **One store, zero repo pollution.** Systems, artifacts and project bindings live under `~/.loom`. loom never writes inside your projects.
+- **Deterministic.** No network or model calls in the gate. The parsers are covered by property tests, and Kani proofs check that every accepted name is a safe path.
+- **A contract agents can rely on.** Every command takes `--json`. Failures share one `{ok:false,error:{kind,exitCode,message,fix}}` envelope, and exit codes 0–4 mean the same thing everywhere.
+- **Any browser.** `loom extract --print-harvester` prints the in-page harvester, so Playwright, a DevTools console or an agent's own browser can do the harvest and pipe it back with `--from-harvest -`.
+- **Diffs before overwrites.** Re-extract a system later and `loom diff` shows what moved before anything changes.
+- **Plain HTML.** Every artifact is one self-contained file. It opens anywhere, with no build step and no server.
+
+## Documentation
 
 | Guide | Covers |
 |---|---|
-| [How loom works](docs/overview.md) | The terminal, browser and agent faces; install details |
-| [Commands](docs/commands.md) | Every subcommand and flag, and the extract → gallery → use flow |
-| [Storage](docs/storage.md) | The `~/.loom/` layout and how a project finds its system |
+| [How loom works](docs/overview.md) | The terminal, browser and agent sides, and install details |
+| [Commands](docs/commands.md) | Every subcommand and flag |
+| [Storage](docs/storage.md) | The `~/.loom` layout and how a project finds its system |
 | [Components](docs/components.md) | The recipe manifest, recipe CSS and specimen rules |
-| [Rules and the gate](docs/rules.md) | YAML Do/Don't rules, `enforce` kinds, and what `loom check` checks |
+| [Rules and the gate](docs/rules.md) | YAML Do/Don't rules, `enforce` kinds and what `loom check` checks |
 | [Agent contract](docs/agent-contract.md) | Exit codes and the JSON error envelope |
 | [Skills](docs/skills.md) | The agent skill that ships with loom |
-| [Development](docs/development.md) | Building and testing; conventions in [AGENTS.md](AGENTS.md) |
-| [Changelog](CHANGELOG.md) | What changed in each release |
 
-</samp>
+## Contributing
 
-<br>
+Issues and pull requests are welcome. [Development](docs/development.md) covers building and testing, and [AGENTS.md](AGENTS.md) has the conventions: conventional commits, and `cargo test`, clippy and `scripts/hygiene.sh` all green.
 
-<hr>
+## License
 
-<p align="center">
-  <samp>
-    MIT &middot; built in Rust
-  </samp>
-</p>
+[MIT](LICENSE)

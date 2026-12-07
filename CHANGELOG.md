@@ -4,6 +4,18 @@ All notable changes to loom. Format: [Keep a Changelog](https://keepachangelog.c
 
 ## [Unreleased]
 
+### Added
+- `loom extract --print-harvester` prints the in-page token harvester, and `--from-harvest -` reads its JSON from stdin, so any browser tool (Playwright, a DevTools console, an agent's browser) can harvest a site without agent-browser. String-encoded JSON, as consoles print it, is accepted as is.
+- CI builds the release binary on Linux, macOS and Windows and runs it, and keeps each build as a downloadable artifact.
+
+### Changed
+- The README is rewritten as a short tour: a recorded demo of the menu, the five steps from a system to a gated page, and the example artboard.
+- When agent-browser is missing, `loom extract <url>` and `loom doctor` say so, give the install command, and point to the any-browser route. A failed browser command no longer claims the tool is missing.
+
+### Fixed
+- `loom extract <url>` failed for every new system: the screenshot was saved into a system folder that did not exist yet. It now lands in the cache and moves in once the system exists.
+- A screenshot that can't be taken no longer fails the harvest. The tokens are saved, a note goes to stderr, and the `--json` payload leaves `screenshot` out.
+
 ## [0.1.0] - 2026-12-07
 
 The first public release.
