@@ -32,9 +32,19 @@ The look follows the Grok Build TUI: a near-black ground, one light ink, greys f
 ## Install
 
 ```bash
+curl -fsSL https://raw.githubusercontent.com/wreckage0907/loom/main/install.sh | sh
+```
+
+The script installs the latest release on macOS (Apple silicon) or Linux (x86_64), verifies its checksum, puts `loom` in `~/.local/bin`, and copies the agent skill to `~/.agents/skills/loom` (and `~/.claude/skills/loom` when `~/.claude` exists). `LOOM_VERSION`, `LOOM_INSTALL_DIR` and `LOOM_SKILLS_DIR` override the release, the binary folder and the skills folder.
+
+Elsewhere, build from source:
+
+```bash
 cargo install --locked --git https://github.com/wreckage0907/loom   # builds the single `loom` binary
 cargo install --locked --path .                                    # or from a clone
 ```
+
+On Windows, download the `.zip` from Releases and put `loom.exe` on your `PATH`.
 
 Optional externals:
 

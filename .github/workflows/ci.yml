@@ -78,6 +78,25 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  install:
+    name: Install script (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install the latest release into a scratch home
+        shell: bash
+        run: |
+          home="$RUNNER_TEMP/home"
+          mkdir -p "$home/.claude"
+          HOME="$home" sh install.sh
+          "$home/.local/bin/loom" --version
+          test -f "$home/.agents/skills/loom/SKILL.md"
+          test -f "$home/.claude/skills/loom/SKILL.md"
+
   commits:
     name: Conventional commits
     if: github.event_name == 'pull_request'

@@ -32,16 +32,19 @@ loom keeps your design systems in one place on your machine, and fails any HTML 
 ## Install
 
 ```sh
-cargo install --locked --git https://github.com/wreckage0907/loom
+curl -fsSL https://raw.githubusercontent.com/wreckage0907/loom/main/install.sh | sh
 ```
 
-Or download a build for macOS (Apple silicon), Linux (x86_64) or Windows (x86_64) from [Releases](https://github.com/wreckage0907/loom/releases). Then give your agent the skill and check the setup:
+That installs the latest [release](https://github.com/wreckage0907/loom/releases) on macOS (Apple silicon) or Linux (x86_64): `loom` goes in `~/.local/bin`, and the agent skill goes in `~/.agents/skills/loom`, plus `~/.claude/skills/loom` when Claude Code is installed. The download is checked against its published checksum. Then run `loom doctor` to check the setup.
 
-```sh
-git clone --depth 1 https://github.com/wreckage0907/loom
-cp -r loom/skills/loom ~/.agents/skills/    # or your harness's skills directory
-loom doctor
-```
+<details>
+<summary>Other ways to install</summary>
+
+- **Windows:** download the `.zip` from [Releases](https://github.com/wreckage0907/loom/releases), put `loom.exe` on your `PATH`, and copy `skills/loom` into your agent's skills folder.
+- **With Rust:** `cargo install --locked --git https://github.com/wreckage0907/loom`, then copy the skill from a clone: `git clone --depth 1 https://github.com/wreckage0907/loom && cp -r loom/skills/loom ~/.agents/skills/`.
+- **Options:** `LOOM_VERSION=v0.1.1` pins a release, `LOOM_INSTALL_DIR` moves the binary, and `LOOM_SKILLS_DIR` picks one skills folder instead of the defaults.
+
+</details>
 
 `loom extract <url>` drives a real browser through the optional [agent-browser](https://github.com/vercel-labs/agent-browser). Without it, harvest with any browser tool you already have ([how](https://github.com/wreckage0907/loom/wiki/Commands#extract-with-any-browser-tool)). Everything else works offline.
 
