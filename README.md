@@ -11,8 +11,9 @@
 <p align="center">
   <a href="#install">Install</a> ·
   <a href="#a-five-minute-tour">Tour</a> ·
-  <a href="docs/commands.md">Commands</a> ·
-  <a href="docs/agent-contract.md">Agent contract</a> ·
+  <a href="https://github.com/wreckage0907/loom/wiki">Docs</a> ·
+  <a href="https://github.com/wreckage0907/loom/wiki/Commands">Commands</a> ·
+  <a href="https://github.com/wreckage0907/loom/wiki/Agent-contract">Agent contract</a> ·
   <a href="CHANGELOG.md">Changelog</a>
 </p>
 
@@ -34,7 +35,7 @@ loom keeps your design systems in one place on your machine, and fails any HTML 
 cargo install --locked --git https://github.com/wreckage0907/loom
 ```
 
-Or download a macOS (Apple silicon) build from [Releases](https://github.com/wreckage0907/loom/releases). Then give your agent the skill and check the setup:
+Or download a build for macOS (Apple silicon), Linux (x86_64) or Windows (x86_64) from [Releases](https://github.com/wreckage0907/loom/releases). Then give your agent the skill and check the setup:
 
 ```sh
 git clone --depth 1 https://github.com/wreckage0907/loom
@@ -42,7 +43,7 @@ cp -r loom/skills/loom ~/.agents/skills/    # or your harness's skills directory
 loom doctor
 ```
 
-`loom extract <url>` drives a real browser through the optional [agent-browser](https://github.com/vercel-labs/agent-browser). Without it, harvest with any browser tool you already have ([how](docs/commands.md#extract-with-any-browser-tool)). Everything else works offline.
+`loom extract <url>` drives a real browser through the optional [agent-browser](https://github.com/vercel-labs/agent-browser). Without it, harvest with any browser tool you already have ([how](https://github.com/wreckage0907/loom/wiki/Commands#extract-with-any-browser-tool)). Everything else works offline.
 
 ## A five-minute tour
 
@@ -138,19 +139,23 @@ loom use app
 
 ## Documentation
 
+The reference lives in the [wiki](https://github.com/wreckage0907/loom/wiki):
+
 | Guide | Covers |
 |---|---|
-| [How loom works](docs/overview.md) | The terminal, browser and agent sides, and install details |
-| [Commands](docs/commands.md) | Every subcommand and flag |
-| [Storage](docs/storage.md) | The `~/.loom` layout and how a project finds its system |
-| [Components](docs/components.md) | The recipe manifest, recipe CSS and specimen rules |
-| [Rules and the gate](docs/rules.md) | YAML Do/Don't rules, `enforce` kinds and what `loom check` checks |
-| [Agent contract](docs/agent-contract.md) | Exit codes and the JSON error envelope |
-| [Skills](docs/skills.md) | The agent skill that ships with loom |
+| [How loom works](https://github.com/wreckage0907/loom/wiki/How-loom-works) | The terminal, browser and agent sides, and install details |
+| [Commands](https://github.com/wreckage0907/loom/wiki/Commands) | Every subcommand and flag |
+| [Storage](https://github.com/wreckage0907/loom/wiki/Storage) | The `~/.loom` layout and how a project finds its system |
+| [Components](https://github.com/wreckage0907/loom/wiki/Components) | The recipe manifest, recipe CSS and specimen rules |
+| [Rules and the gate](https://github.com/wreckage0907/loom/wiki/Rules-and-the-gate) | YAML Do/Don't rules, `enforce` kinds and what `loom check` checks |
+| [Agent contract](https://github.com/wreckage0907/loom/wiki/Agent-contract) | Exit codes and the JSON error envelope |
+| [Skills](https://github.com/wreckage0907/loom/wiki/Skills) | The agent skill that ships with loom |
+
+The wiki is generated from [`docs/`](docs/), so a docs change goes through a pull request like any other.
 
 ## Contributing
 
-Issues and pull requests are welcome. [Development](docs/development.md) covers building and testing, and [AGENTS.md](AGENTS.md) has the conventions: conventional commits, and `cargo test`, clippy and `scripts/hygiene.sh` all green.
+Issues and pull requests are welcome. [Development](https://github.com/wreckage0907/loom/wiki/Development) covers building and testing, and [AGENTS.md](AGENTS.md) has the conventions: conventional commits, and `cargo test`, clippy and `scripts/hygiene.sh` all green.
 
 ## License
 

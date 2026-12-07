@@ -4,11 +4,15 @@ All notable changes to loom. Format: [Keep a Changelog](https://keepachangelog.c
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-07
+
 ### Added
+- Prebuilt binaries for Linux (x86_64) and Windows (x86_64) on the release page, next to macOS (Apple silicon).
 - `loom extract --print-harvester` prints the in-page token harvester, and `--from-harvest -` reads its JSON from stdin, so any browser tool (Playwright, a DevTools console, an agent's browser) can harvest a site without agent-browser. String-encoded JSON, as consoles print it, is accepted as is.
 - CI builds the release binary on Linux, macOS and Windows and runs it, and keeps each build as a downloadable artifact.
 
 ### Changed
+- The reference docs are published to the GitHub wiki, generated from `docs/` on every push to `main`.
 - The README is rewritten as a short tour: a recorded demo of the menu, the five steps from a system to a gated page, and the example artboard.
 - When agent-browser is missing, `loom extract <url>` and `loom doctor` say so, give the install command, and point to the any-browser route. A failed browser command no longer claims the tool is missing.
 
@@ -31,5 +35,6 @@ The first public release.
 - **An agent contract.** Every command takes `--json`, failures share one `{ok:false,error:{kind,exitCode,message,fix}}` envelope, and exit codes 0–4 mean the same thing everywhere. `loom context --json` hands an agent the tokens, rules and recipes in one call, and `loom doctor` checks the setup.
 - **One agent skill.** `skills/loom` covers design systems, artboards, docs, diagrams and other pages, with extraction recipes, critique rubrics and a complete example artboard.
 
-[Unreleased]: https://github.com/wreckage0907/loom/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/wreckage0907/loom/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/wreckage0907/loom/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/wreckage0907/loom/releases/tag/v0.1.0

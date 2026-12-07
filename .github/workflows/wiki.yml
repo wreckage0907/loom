@@ -1,0 +1,49 @@
+name: Wiki
+
+# docs/ is the source of truth. Pull requests check that it renders;
+# pushes to main republish it to the GitHub wiki.
+on:
+  push:
+    branches: [main]
+    paths: [docs/**, scripts/docs-to-wiki.sh, .github/workflows/wiki.yml]
+  pull_request:
+    paths: [docs/**, scripts/docs-to-wiki.sh, .github/workflows/wiki.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wiki-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  wiki:
+    name: Wiki (docs/ to wiki)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: Render docs/ as wiki pages
+        run: scripts/docs-to-wiki.sh "$RUNNER_TEMP/wiki-pages"
+      - name: Publish to the wiki
+        if: github.event_name != 'pull_request'
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          git clone --depth 1 "https://x-access-token:${TOKEN}@github.com/${REPO}.wiki.git" "$RUNNER_TEMP/wiki"
+          cd "$RUNNER_TEMP/wiki"
+          git rm -rq --ignore-unmatch .
+          cp -R "$RUNNER_TEMP/wiki-pages/." .
+          git add -A
+          if git diff --cached --quiet; then
+            echo "The wiki is already up to date."
+            exit 0
+          fi
+          git -c user.name="github-actions[bot]" \
+            -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -q -m "Sync docs/ at ${SHA::7}"
+          git push -q origin HEAD
