@@ -2368,4 +2368,79 @@ mod tests {
         assert_eq!(report.violations[1].line, 2);
         assert_eq!(report.violations[1].rule, "no-important");
     }
+
+    #[test]
+    fn script_style_writes_are_gated_as_colors_and_lengths() {
+        let html = "<script>el.style.color = '#f00'; el.style.padding = '13px'</script>";
+        let report = check_artifact_strict(html, TOKENS);
+        assert_eq!(report.violations.len(), 2, "{:?}", report.violations);
+
+        let color = report
+            .violations
+            .iter()
+            .find(|violation| violation.prop == "color")
+            .expect("color violation");
+        assert_eq!(color.rule, "off-system-color");
+        assert_eq!(color.value, "#f00");
+        assert_eq!(color.line, 1);
+
+        let padding = report
+            .violations
+            .iter()
+            .find(|violation| violation.prop == "padding")
+            .expect("padding violation");
+        assert_eq!(padding.rule, "off-system-length");
+        assert_eq!(padding.value, "13px");
+    }
+
+    #[test]
+    fn script_style_system_values_pass() {
+        let html = "<script>el.style.color = 'var(--color-text)'; \
+                    el.style.background = '#f9f5f2'; \
+                    el.style.fontSize = '16px'; \
+                    el.style.position = 'fixed'; \
+                    el.style.opacity = '0'</script>";
+        let report = check_artifact_strict(html, TOKENS);
+        assert!(report.ok, "{:?}", report.violations);
+    }
+
+    #[test]
+    fn script_css_text_and_set_attribute_are_gated() {
+        let html = "<script>el.style.cssText = 'color:#f00; padding:13px'; \
+                    el.setAttribute('style', 'margin:7px')</script>";
+        let report = check_artifact_strict(html, TOKENS);
+        let mut props: Vec<&str> = report
+            .violations
+            .iter()
+            .map(|violation| violation.prop.as_str())
+            .collect();
+        props.sort_unstable();
+        assert_eq!(
+            props,
+            vec!["color", "margin", "padding"],
+            "{:?}",
+            report.violations
+        );
+        assert!(report
+            .violations
+            .iter()
+            .all(|violation| violation.rule.starts_with("off-system-")));
+    }
+
+    #[test]
+    fn script_gap_manifest_with_legend_covers_a_script_value() {
+        let html = "<!doctype html><style>/* gap: script accent #abc123 */</style>\
+                    <script>el.style.color = '#abc123'</script>\
+                    <body>script accent #abc123</body>";
+        let report = check_artifact_strict(html, TOKENS);
+        assert!(report.ok, "{:?}", report.violations);
+        assert_eq!(report.gaps_used.colors, vec!["#abc123".to_string()]);
+
+        let no_legend = "<!doctype html><style>/* gap: script accent #abc123 */</style>\
+                         <script>el.style.color = '#abc123'</script>\
+                         <body>script accent</body>";
+        let report = check_artifact_strict(no_legend, TOKENS);
+        assert_eq!(report.violations.len(), 1, "{:?}", report.violations);
+        assert_eq!(report.violations[0].rule, "gap-not-in-legend");
+    }
 }

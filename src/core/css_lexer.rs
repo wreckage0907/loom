@@ -44,6 +44,8 @@ pub enum StyleContext {
     StyleAttribute,
     /// An SVG presentation attribute such as `fill` or `stroke`.
     SvgAttribute,
+    /// A color or length written by an inline `<script>`.
+    Script,
 }
 
 /// Which at-rule a condition belongs to.
@@ -734,7 +736,38 @@ fn style_block_re() -> &'static Regex {
 }
 
 fn script_block_re() -> &'static Regex {
-    static_regex!(r"(?is)<script\b[^>]*>.*?</script\s*>")
+    static_regex!(r"(?is)<script\b([^>]*)>(.*?)</script\s*>")
+}
+
+fn script_src_re() -> &'static Regex {
+    static_regex!(r"(?i)(?:^|\s)src\s*=")
+}
+
+fn script_type_re() -> &'static Regex {
+    static_regex!(r#"(?i)(?:^|\s)type\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))"#)
+}
+
+/// `<script>` bodies are executable JavaScript unless a `type` attribute says
+/// otherwise; template, JSON and import-map bodies are data.
+fn is_javascript_script_type(attrs: &str) -> bool {
+    let Some(captures) = script_type_re().captures(attrs) else {
+        return true;
+    };
+    let value = captures
+        .get(1)
+        .or_else(|| captures.get(2))
+        .or_else(|| captures.get(3))
+        .map(|found| found.as_str())
+        .unwrap_or("");
+    matches!(
+        value.trim().to_ascii_lowercase().as_str(),
+        "" | "module"
+            | "text/javascript"
+            | "application/javascript"
+            | "text/ecmascript"
+            | "application/ecmascript"
+            | "text/jscript"
+    )
 }
 
 fn html_comment_re() -> &'static Regex {
@@ -787,11 +820,560 @@ fn offset_condition(condition: &mut AtRuleCondition, base_line: usize, base_byte
     condition.byte_end += base_byte;
 }
 
+/// A plain JavaScript string literal (`'…'` or `"…"`): the byte range of its
+/// content and the index just past its closing quote.
+struct JsLiteral {
+    content_start: usize,
+    content_end: usize,
+    end: usize,
+}
+
+/// Read a closed quoted literal at `i`, or `None` when the text there is not a
+/// plain single-line string literal.
+fn read_js_literal(text: &str, i: usize) -> Option<JsLiteral> {
+    let quote = match text.as_bytes().get(i)? {
+        b'\'' => b'\'',
+        b'"' => b'"',
+        _ => return None,
+    };
+    let mut j = i + 1;
+    while j < text.len() {
+        match text.as_bytes()[j] {
+            b'\\' => {
+                j += 1;
+                let escaped = text[j..].chars().next()?;
+                j += escaped.len_utf8();
+            }
+            b'\n' => return None,
+            byte if byte == quote => {
+                return Some(JsLiteral {
+                    content_start: i + 1,
+                    content_end: j,
+                    end: j + 1,
+                });
+            }
+            _ => j += 1,
+        }
+    }
+    None
+}
+
+/// Index just past a quoted string, tolerating escapes and an unterminated
+/// quote (which runs to the end of the body).
+fn skip_js_string(text: &str, i: usize) -> usize {
+    let quote = text.as_bytes()[i];
+    let mut j = i + 1;
+    while j < text.len() {
+        match text.as_bytes()[j] {
+            b'\\' => {
+                j += 1;
+                if let Some(escaped) = text[j..].chars().next() {
+                    j += escaped.len_utf8();
+                }
+            }
+            byte if byte == quote => return j + 1,
+            _ => j += 1,
+        }
+    }
+    text.len()
+}
+
+/// Index just past a template literal (unterminated runs to the body end).
+fn skip_js_template(text: &str, i: usize) -> usize {
+    let mut j = i + 1;
+    while j < text.len() {
+        match text.as_bytes()[j] {
+            b'\\' => {
+                j += 1;
+                if let Some(escaped) = text[j..].chars().next() {
+                    j += escaped.len_utf8();
+                }
+            }
+            b'`' => return j + 1,
+            _ => j += 1,
+        }
+    }
+    text.len()
+}
+
+fn skip_js_line_comment(text: &str, i: usize) -> usize {
+    text[i..]
+        .find('\n')
+        .map_or(text.len(), |offset| i + offset + 1)
+}
+
+fn skip_js_block_comment(text: &str, i: usize) -> usize {
+    text[i + 2..]
+        .find("*/")
+        .map_or(text.len(), |offset| i + 2 + offset + 2)
+}
+
+fn skip_js_whitespace(text: &str, mut i: usize) -> usize {
+    while i < text.len() {
+        match text.as_bytes()[i] {
+            b' ' | b'\t' | b'\r' | b'\n' => i += 1,
+            _ => break,
+        }
+    }
+    i
+}
+
+/// Skip whitespace and JavaScript comments between tokens.
+fn skip_js_trivia(text: &str, mut i: usize) -> usize {
+    loop {
+        i = skip_js_whitespace(text, i);
+        if text[i..].starts_with("//") {
+            i = skip_js_line_comment(text, i);
+            continue;
+        }
+        if text[i..].starts_with("/*") {
+            i = skip_js_block_comment(text, i);
+            continue;
+        }
+        return i;
+    }
+}
+
+/// Index just past a regex literal at `i`, or `None` when no unescaped `/`
+/// closes it before a newline (the slash is then division). A `/` inside a
+/// `[...]` character class never ends the literal.
+fn skip_js_regex(text: &str, i: usize) -> Option<usize> {
+    let mut j = i + 1;
+    let mut in_class = false;
+    while j < text.len() {
+        let ch = text[j..].chars().next()?;
+        match ch {
+            '\n' => return None,
+            '\\' => {
+                j += 1;
+                let escaped = text[j..].chars().next()?;
+                if escaped == '\n' {
+                    return None;
+                }
+                j += escaped.len_utf8();
+            }
+            '[' => {
+                in_class = true;
+                j += 1;
+            }
+            ']' => {
+                in_class = false;
+                j += 1;
+            }
+            '/' if !in_class => return Some(j + 1),
+            _ => j += ch.len_utf8(),
+        }
+    }
+    None
+}
+
+fn js_ident_end(text: &str, start: usize) -> usize {
+    let mut i = start;
+    while i < text.len() {
+        let byte = text.as_bytes()[i];
+        if byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'$' {
+            i += 1;
+        } else {
+            break;
+        }
+    }
+    i
+}
+
+/// Index just past `=` or `+=` at `i`, rejecting comparisons and arrows.
+fn js_assignment_end(text: &str, i: usize) -> Option<usize> {
+    let rest = text.get(i..)?;
+    if rest.starts_with("+=") {
+        return Some(i + 2);
+    }
+    if rest.starts_with('=') {
+        let after = text.get(i + 1..)?;
+        if after.starts_with('=') || after.starts_with('>') {
+            return None;
+        }
+        return Some(i + 1);
+    }
+    None
+}
+
+/// True when a script literal is the whole assigned value: only spaces,
+/// comments, a delimiter or a line break may follow it. A concatenation or
+/// method call is runtime-built and stays untraced.
+fn js_literal_is_whole_value(text: &str, end: usize) -> bool {
+    let mut i = end;
+    loop {
+        while i < text.len() {
+            match text.as_bytes()[i] {
+                b' ' | b'\t' | b'\r' => i += 1,
+                _ => break,
+            }
+        }
+        if text[i..].starts_with("//") {
+            // A line comment runs to a newline, which is a value boundary.
+            return true;
+        }
+        if text[i..].starts_with("/*") {
+            i = skip_js_block_comment(text, i);
+            continue;
+        }
+        break;
+    }
+    if i >= text.len() {
+        return true;
+    }
+    matches!(text.as_bytes()[i], b';' | b')' | b'}' | b',' | b'\n')
+}
+
+/// The previous significant JavaScript token, used to tell a regex literal
+/// from division.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum JsPrevToken {
+    Char(char),
+    Word(String),
+    Value,
+}
+
+fn js_expression_position(prev: &Option<JsPrevToken>) -> bool {
+    match prev {
+        None => true,
+        Some(JsPrevToken::Word(word)) => matches!(
+            word.as_str(),
+            "return" | "typeof" | "case" | "in" | "of" | "void" | "delete" | "throw"
+        ),
+        Some(JsPrevToken::Char(ch)) => matches!(
+            ch,
+            '=' | '('
+                | ','
+                | ':'
+                | ';'
+                | '['
+                | '{'
+                | '}'
+                | '!'
+                | '?'
+                | '&'
+                | '|'
+                | '+'
+                | '-'
+                | '*'
+                | '%'
+                | '<'
+                | '>'
+                | '~'
+                | '^'
+        ),
+        Some(JsPrevToken::Value) => false,
+    }
+}
+
+/// `backgroundColor` -> `background-color`.
+fn camel_to_kebab(name: &str) -> String {
+    let mut out = String::with_capacity(name.len() + 4);
+    for ch in name.chars() {
+        if ch.is_ascii_uppercase() {
+            out.push('-');
+            out.push(ch.to_ascii_lowercase());
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+/// Push a declaration written by a script. `value_start`/`value_end` are
+/// absolute byte offsets of the string literal content in the HTML document.
+fn push_script_decl(
+    out: &mut LexedStyles,
+    prop: &str,
+    value: &str,
+    value_start: usize,
+    value_end: usize,
+    html: &str,
+) {
+    out.declarations.push(CssDeclaration {
+        prop: prop.to_string(),
+        value: value.to_string(),
+        line: line_of_byte(html, value_start),
+        byte_start: value_start,
+        byte_end: value_end,
+        leading_comment: None,
+        inline_comment: None,
+        is_custom_prop: prop.starts_with("--"),
+        context: StyleContext::Script,
+    });
+}
+
+/// Parse a CSS declaration body written as a script literal (`cssText`,
+/// `setAttribute('style', …)`). `base_byte` is where the literal content
+/// starts in the HTML document.
+fn emit_script_css(body: &str, base_byte: usize, html: &str, out: &mut LexedStyles) {
+    let base_line = line_of_byte(html, base_byte);
+    for mut decl in lex_declaration_body(body).declarations {
+        decl.context = StyleContext::Script;
+        decl.leading_comment = None;
+        decl.inline_comment = None;
+        offset_decl(&mut decl, base_line, base_byte);
+        out.declarations.push(decl);
+    }
+}
+
+/// `<expr>.style.cssText = '<css>'` / `+=`.
+fn scan_css_text(
+    body: &str,
+    after: usize,
+    body_start: usize,
+    html: &str,
+    out: &mut LexedStyles,
+) -> usize {
+    let op = skip_js_trivia(body, after);
+    let Some(assign_end) = js_assignment_end(body, op) else {
+        return op;
+    };
+    let value_start = skip_js_trivia(body, assign_end);
+    let Some(literal) = read_js_literal(body, value_start) else {
+        return assign_end;
+    };
+    if !js_literal_is_whole_value(body, literal.end) {
+        return literal.end;
+    }
+    emit_script_css(
+        &body[literal.content_start..literal.content_end],
+        body_start + literal.content_start,
+        html,
+        out,
+    );
+    literal.end
+}
+
+/// `<expr>.style.setProperty('<prop>', '<value>'[, '<priority>'])`.
+fn scan_set_property(
+    body: &str,
+    after: usize,
+    body_start: usize,
+    html: &str,
+    out: &mut LexedStyles,
+) -> usize {
+    let open = skip_js_trivia(body, after);
+    if body.as_bytes().get(open) != Some(&b'(') {
+        return open;
+    }
+    let prop_start = skip_js_trivia(body, open + 1);
+    let Some(prop) = read_js_literal(body, prop_start) else {
+        return prop_start;
+    };
+    let comma = skip_js_trivia(body, prop.end);
+    if body.as_bytes().get(comma) != Some(&b',') {
+        return comma;
+    }
+    let value_start = skip_js_trivia(body, comma + 1);
+    let Some(value) = read_js_literal(body, value_start) else {
+        return value_start;
+    };
+    if !js_literal_is_whole_value(body, value.end) {
+        return value.end;
+    }
+    let prop_text = &body[prop.content_start..prop.content_end];
+    let value_text = &body[value.content_start..value.content_end];
+    push_script_decl(
+        out,
+        prop_text,
+        value_text,
+        body_start + value.content_start,
+        body_start + value.content_end,
+        html,
+    );
+    value.end
+}
+
+/// `<expr>.style.<camelProp> = '<value>'` / `+=`.
+fn scan_style_property(
+    body: &str,
+    after: usize,
+    body_start: usize,
+    html: &str,
+    out: &mut LexedStyles,
+) -> Option<usize> {
+    if body.as_bytes().get(after) != Some(&b'.') {
+        return None;
+    }
+    let name_start = after + 1;
+    let name_end = js_ident_end(body, name_start);
+    if name_end == name_start {
+        return None;
+    }
+    let after_name = skip_js_trivia(body, name_end);
+    let assign_end = js_assignment_end(body, after_name)?;
+    let value_start = skip_js_trivia(body, assign_end);
+    let Some(literal) = read_js_literal(body, value_start) else {
+        return Some(assign_end);
+    };
+    if !js_literal_is_whole_value(body, literal.end) {
+        return Some(literal.end);
+    }
+    let prop = camel_to_kebab(&body[name_start..name_end]);
+    push_script_decl(
+        out,
+        &prop,
+        &body[literal.content_start..literal.content_end],
+        body_start + literal.content_start,
+        body_start + literal.content_end,
+        html,
+    );
+    Some(literal.end)
+}
+
+/// Follow a `.style` access at `dot`, recognising `setProperty`, `cssText` and
+/// a camelCase property assignment. Returns where to resume scanning.
+fn scan_style_member(
+    body: &str,
+    dot: usize,
+    body_start: usize,
+    html: &str,
+    out: &mut LexedStyles,
+) -> Option<usize> {
+    let after = dot + ".style".len();
+    let rest = &body[after..];
+    if rest.starts_with(".setProperty") {
+        let open = after + ".setProperty".len();
+        return Some(scan_set_property(body, open, body_start, html, out));
+    }
+    if rest.starts_with(".cssText") {
+        let op = after + ".cssText".len();
+        return Some(scan_css_text(body, op, body_start, html, out));
+    }
+    scan_style_property(body, after, body_start, html, out)
+}
+
+/// `<expr>.setAttribute('style', '<css>')`.
+fn scan_set_attribute(
+    body: &str,
+    dot: usize,
+    body_start: usize,
+    html: &str,
+    out: &mut LexedStyles,
+) -> Option<usize> {
+    let open = dot + ".setAttribute".len();
+    let paren = skip_js_trivia(body, open);
+    if body.as_bytes().get(paren) != Some(&b'(') {
+        return None;
+    }
+    let name_start = skip_js_trivia(body, paren + 1);
+    let name = read_js_literal(body, name_start)?;
+    if !body[name.content_start..name.content_end].eq_ignore_ascii_case("style") {
+        return Some(name.end);
+    }
+    let comma = skip_js_trivia(body, name.end);
+    if body.as_bytes().get(comma) != Some(&b',') {
+        return Some(comma);
+    }
+    let value_start = skip_js_trivia(body, comma + 1);
+    let Some(value) = read_js_literal(body, value_start) else {
+        return Some(value_start);
+    };
+    if !js_literal_is_whole_value(body, value.end) {
+        return Some(value.end);
+    }
+    emit_script_css(
+        &body[value.content_start..value.content_end],
+        body_start + value.content_start,
+        html,
+        out,
+    );
+    Some(value.end)
+}
+
+/// Scan one inline `<script>` body for style writes, skipping JavaScript
+/// comments, regex literals and unrelated string / template literals so text
+/// that merely mentions `.style` cannot produce a declaration.
+fn scan_script_styles(body: &str, body_start: usize, html: &str, out: &mut LexedStyles) {
+    let mut i = 0usize;
+    let mut prev: Option<JsPrevToken> = None;
+    while i < body.len() {
+        let rest = &body[i..];
+        if rest.starts_with("//") {
+            i = skip_js_line_comment(body, i);
+            continue;
+        }
+        if rest.starts_with("/*") {
+            i = skip_js_block_comment(body, i);
+            continue;
+        }
+        let Some(ch) = rest.chars().next() else {
+            break;
+        };
+        match ch {
+            '\'' | '"' => {
+                i = skip_js_string(body, i);
+                prev = Some(JsPrevToken::Value);
+                continue;
+            }
+            '`' => {
+                i = skip_js_template(body, i);
+                prev = Some(JsPrevToken::Value);
+                continue;
+            }
+            '/' => {
+                if js_expression_position(&prev) {
+                    if let Some(end) = skip_js_regex(body, i) {
+                        i = end;
+                        prev = Some(JsPrevToken::Value);
+                        continue;
+                    }
+                }
+                i += 1;
+                prev = Some(JsPrevToken::Char('/'));
+                continue;
+            }
+            _ => {}
+        }
+        if rest.starts_with(".style") {
+            i = match scan_style_member(body, i, body_start, html, out) {
+                Some(end) => {
+                    prev = Some(JsPrevToken::Value);
+                    end
+                }
+                None => {
+                    prev = Some(JsPrevToken::Word("style".to_string()));
+                    i + ".style".len()
+                }
+            };
+            continue;
+        }
+        if rest.starts_with(".setAttribute") {
+            i = match scan_set_attribute(body, i, body_start, html, out) {
+                Some(end) => {
+                    prev = Some(JsPrevToken::Value);
+                    end
+                }
+                None => {
+                    prev = Some(JsPrevToken::Word("setAttribute".to_string()));
+                    i + ".setAttribute".len()
+                }
+            };
+            continue;
+        }
+        if ch.is_ascii_alphanumeric() || ch == '_' || ch == '$' {
+            let end = js_ident_end(body, i);
+            prev = Some(JsPrevToken::Word(body[i..end].to_string()));
+            i = end;
+            continue;
+        }
+        if !ch.is_whitespace() {
+            prev = Some(JsPrevToken::Char(ch));
+        }
+        i += ch.len_utf8();
+    }
+}
+
 /// Lex an HTML artifact into declarations, standalone comments, CSS regions and
 /// visible legend text.
 pub fn lex_html(html: &str) -> LexedStyles {
     let mut out = LexedStyles::default();
     let mut style_block_ranges: Vec<(usize, usize)> = Vec::new();
+    let comment_ranges: Vec<(usize, usize)> = html_comment_re()
+        .find_iter(html)
+        .map(|found| (found.start(), found.end()))
+        .collect();
 
     // 1. <style>…</style> blocks.
     for captures in style_block_re().captures_iter(html) {
@@ -879,6 +1461,33 @@ pub fn lex_html(html: &str) -> LexedStyles {
             is_custom_prop: prop.starts_with("--"),
             context: StyleContext::SvgAttribute,
         });
+    }
+
+    // 4. Inline `<script>` style writes. A `src=` script loads external code,
+    // and a script inside a comment or `<style>` block never runs.
+    for captures in script_block_re().captures_iter(html) {
+        let Some(whole) = captures.get(0) else {
+            continue;
+        };
+        if inside_ranges(whole.start(), &style_block_ranges)
+            || inside_ranges(whole.start(), &comment_ranges)
+        {
+            continue;
+        }
+        if captures
+            .get(1)
+            .is_some_and(|attrs| script_src_re().is_match(attrs.as_str()))
+        {
+            continue;
+        }
+        let attrs = captures.get(1).map(|attrs| attrs.as_str()).unwrap_or("");
+        if !is_javascript_script_type(attrs) {
+            continue;
+        }
+        let Some(body) = captures.get(2) else {
+            continue;
+        };
+        scan_script_styles(body.as_str(), body.start(), html, &mut out);
     }
 
     out.legend_text = legend_text(html);
@@ -1008,6 +1617,14 @@ mod tests {
     use super::*;
 
     fn props(lexed: &LexedCss) -> Vec<(String, String)> {
+        lexed
+            .declarations
+            .iter()
+            .map(|d| (d.prop.clone(), d.value.clone()))
+            .collect()
+    }
+
+    fn html_props(lexed: &LexedStyles) -> Vec<(String, String)> {
         lexed
             .declarations
             .iter()
@@ -1396,6 +2013,328 @@ mod tests {
         assert_eq!(
             &html[condition.byte_start..condition.byte_end],
             "@media (max-width: 613px)"
+        );
+    }
+
+    #[test]
+    fn script_style_property_writes_are_declarations() {
+        let html = "<!doctype html>\n<div></div>\n<script>\nconst el = document.body;\nel.style.backgroundColor = '#f00';\n</script>";
+        let lexed = lex_html(html);
+        assert_eq!(lexed.declarations.len(), 1);
+        let decl = &lexed.declarations[0];
+        assert_eq!(decl.prop, "background-color");
+        assert_eq!(decl.value, "#f00");
+        assert_eq!(decl.line, 5);
+        assert_eq!(decl.context, StyleContext::Script);
+        assert_eq!(&html[decl.byte_start..decl.byte_end], "#f00");
+        assert!(!decl.is_custom_prop);
+        assert_eq!(decl.leading_comment, None);
+        assert_eq!(decl.inline_comment, None);
+    }
+
+    #[test]
+    fn script_style_writes_accept_plus_equals_and_double_quotes() {
+        let html = r##"<script>el.style.padding += '13px'; el.style.color = "#123456";</script>"##;
+        let lexed = lex_html(html);
+        assert_eq!(
+            html_props(&lexed),
+            vec![
+                ("padding".to_string(), "13px".to_string()),
+                ("color".to_string(), "#123456".to_string()),
+            ]
+        );
+        assert!(lexed
+            .declarations
+            .iter()
+            .all(|decl| decl.context == StyleContext::Script));
+    }
+
+    #[test]
+    fn script_set_property_forms_are_parsed() {
+        let html = "<script>\nel.style.setProperty('--x', '#123456', 'important');\nel.style.setProperty(\"padding\", '13px');\n</script>";
+        let lexed = lex_html(html);
+        assert_eq!(
+            html_props(&lexed),
+            vec![
+                ("--x".to_string(), "#123456".to_string()),
+                ("padding".to_string(), "13px".to_string()),
+            ]
+        );
+        assert!(lexed.declarations[0].is_custom_prop);
+        assert!(!lexed.declarations[1].is_custom_prop);
+        assert_eq!(lexed.declarations[0].line, 2);
+        assert_eq!(lexed.declarations[1].line, 3);
+    }
+
+    #[test]
+    fn script_css_text_and_set_attribute_are_parsed_as_declaration_bodies() {
+        let html = r#"<script>el.style.cssText = 'color:#f00; padding:13px'; el.setAttribute('style', "margin:7px")</script>"#;
+        let lexed = lex_html(html);
+        assert_eq!(
+            html_props(&lexed),
+            vec![
+                ("color".to_string(), "#f00".to_string()),
+                ("padding".to_string(), "13px".to_string()),
+                ("margin".to_string(), "7px".to_string()),
+            ]
+        );
+        assert!(lexed
+            .declarations
+            .iter()
+            .all(|decl| decl.context == StyleContext::Script));
+        assert_eq!(
+            &html[lexed.declarations[0].byte_start..lexed.declarations[0].byte_end],
+            "color:#f00"
+        );
+        assert_eq!(
+            &html[lexed.declarations[2].byte_start..lexed.declarations[2].byte_end],
+            "margin:7px"
+        );
+    }
+
+    #[test]
+    fn script_comments_and_unrelated_strings_do_not_produce_declarations() {
+        let html = "<script>\n// el.style.color = '#f00'\n/* el.style.padding = '13px' */\nconst note = \"el.style.margin = '7px'\";\nel.style.color = '#123456';\n</script>";
+        let lexed = lex_html(html);
+        assert_eq!(
+            html_props(&lexed),
+            vec![("color".to_string(), "#123456".to_string())]
+        );
+        assert_eq!(lexed.declarations[0].line, 5);
+    }
+
+    #[test]
+    fn script_with_src_is_ignored() {
+        let html = r#"<script src="theme.js">el.style.color = '#f00'</script><script>el.style.padding = '13px'</script>"#;
+        let lexed = lex_html(html);
+        assert_eq!(
+            html_props(&lexed),
+            vec![("padding".to_string(), "13px".to_string())]
+        );
+    }
+
+    #[test]
+    fn script_inside_html_comment_is_ignored() {
+        let html = "<!-- <script>el.style.color = '#f00'</script> --><script>el.style.color = '#123456'</script>";
+        let lexed = lex_html(html);
+        assert_eq!(
+            html_props(&lexed),
+            vec![("color".to_string(), "#123456".to_string())]
+        );
+    }
+
+    #[test]
+    fn script_template_literals_are_ignored() {
+        let html = "<script>el.style.color = `#f00`; el.style.padding = `${size}px`; el.style.margin = `${'7'}px`</script>";
+        let lexed = lex_html(html);
+        assert!(lexed.declarations.is_empty(), "{:?}", html_props(&lexed));
+    }
+
+    #[test]
+    fn script_regex_literals_do_not_produce_or_hide_declarations() {
+        let html = "<script>const re = /el.style.color = '#f00'/;</script>";
+        let lexed = lex_html(html);
+        assert!(
+            lexed.declarations.is_empty(),
+            "a regex body must not become a declaration: {:?}",
+            html_props(&lexed)
+        );
+
+        let html = "<script>const re = /don't/; el.style.color = '#f00';</script>";
+        let lexed = lex_html(html);
+        assert_eq!(
+            html_props(&lexed),
+            vec![("color".to_string(), "#f00".to_string())]
+        );
+    }
+
+    #[test]
+    fn script_division_does_not_hide_later_writes() {
+        let html = "<script>const a = 10; const b = a / 2; el.style.color = '#f00';</script>";
+        let lexed = lex_html(html);
+        assert_eq!(
+            html_props(&lexed),
+            vec![("color".to_string(), "#f00".to_string())]
+        );
+
+        let html = "<script>x = y / 2; el.style.color = '#f00';</script>";
+        let lexed = lex_html(html);
+        assert_eq!(
+            html_props(&lexed),
+            vec![("color".to_string(), "#f00".to_string())]
+        );
+    }
+
+    #[test]
+    fn script_regex_with_character_class_is_skipped() {
+        let html = "<script>const re = /[/']+/; el.style.color = '#f00';</script>";
+        let lexed = lex_html(html);
+        assert_eq!(
+            html_props(&lexed),
+            vec![("color".to_string(), "#f00".to_string())]
+        );
+    }
+
+    #[test]
+    fn script_concatenated_values_are_not_declarations() {
+        for expression in [
+            "'#f00' + x",
+            "'#f00' || x",
+            "'#f00'.trim()",
+            "'#f00' ? a : b",
+        ] {
+            let html = format!("<script>el.style.color = {expression};</script>");
+            let lexed = lex_html(&html);
+            assert!(
+                lexed.declarations.is_empty(),
+                "{expression} must not be traced: {:?}",
+                html_props(&lexed)
+            );
+        }
+
+        let html = "<script>el.style.setProperty('color', '#f00' + x); \
+                    el.setAttribute('style', 'padding:13px' + x); \
+                    el.style.cssText = 'color:#f00' + x;</script>";
+        let lexed = lex_html(html);
+        assert!(
+            lexed.declarations.is_empty(),
+            "concatenated call arguments must not be traced: {:?}",
+            html_props(&lexed)
+        );
+    }
+
+    #[test]
+    fn script_whole_literal_values_are_declarations() {
+        let cases = [
+            "<script>el.style.color = '#f00';</script>",
+            "<script>el.style.color = '#f00'\n</script>",
+            "<script>el.style.color = '#f00' // note\nconst x = 1;</script>",
+            "<script>if (ok) { el.style.color = '#f00' }</script>",
+            "<script>fn(el.style.color = '#f00')</script>",
+        ];
+        for html in cases {
+            let lexed = lex_html(html);
+            assert_eq!(
+                html_props(&lexed),
+                vec![("color".to_string(), "#f00".to_string())],
+                "{html}"
+            );
+        }
+
+        let html = "<script>el.style.setProperty('color', '#f00'); \
+                    el.setAttribute('style', 'padding:13px'); \
+                    el.style.cssText = 'color:#f00';</script>";
+        let lexed = lex_html(html);
+        assert_eq!(lexed.declarations.len(), 3, "{:?}", html_props(&lexed));
+    }
+
+    #[test]
+    fn non_javascript_script_types_are_ignored() {
+        for kind in [
+            "application/json",
+            "text/template",
+            "application/ld+json",
+            "importmap",
+            "text/x-handlebars",
+        ] {
+            let html = format!(r#"<script type="{kind}">el.style.color = '#f00'</script>"#);
+            let lexed = lex_html(&html);
+            assert!(
+                lexed.declarations.is_empty(),
+                "{kind} bodies are data, not script: {:?}",
+                html_props(&lexed)
+            );
+        }
+
+        for html in [
+            r#"<script type="module">el.style.color = '#f00'</script>"#,
+            r#"<script TYPE="Text/JavaScript">el.style.color = '#f00'</script>"#,
+            "<script>el.style.color = '#f00'</script>",
+        ] {
+            let lexed = lex_html(html);
+            assert_eq!(
+                html_props(&lexed),
+                vec![("color".to_string(), "#f00".to_string())],
+                "{html}"
+            );
+        }
+    }
+
+    #[test]
+    fn script_comments_between_tokens_are_skipped() {
+        let html = "<script>el.style.color = /* note */ '#f00';</script>";
+        let lexed = lex_html(html);
+        assert_eq!(
+            html_props(&lexed),
+            vec![("color".to_string(), "#f00".to_string())]
+        );
+
+        let html = "<script>el.style.setProperty(/* n */ 'color', 'red');</script>";
+        let lexed = lex_html(html);
+        assert_eq!(
+            html_props(&lexed),
+            vec![("color".to_string(), "red".to_string())]
+        );
+
+        let html = "<script>el.style.color =\n// note\n'#f00';</script>";
+        let lexed = lex_html(html);
+        assert_eq!(
+            html_props(&lexed),
+            vec![("color".to_string(), "#f00".to_string())]
+        );
+
+        let html = "<script>el.style.setProperty('color', // n\n 'red');</script>";
+        let lexed = lex_html(html);
+        assert_eq!(
+            html_props(&lexed),
+            vec![("color".to_string(), "red".to_string())]
+        );
+    }
+
+    #[test]
+    fn non_dom_style_writes_are_matched_by_shape() {
+        let html = "<script>obj.style.color = 'red';</script>";
+        let lexed = lex_html(html);
+        assert_eq!(
+            html_props(&lexed),
+            vec![("color".to_string(), "red".to_string())]
+        );
+    }
+
+    #[test]
+    fn script_scanner_is_total_on_unicode_and_unterminated_input() {
+        let cases = [
+            "<p>é 😀</p><script>const café = '😀'; el.style.color = '#f00';</script>",
+            "<script>const café = '😀'; el.style.color = '#f00'</script>",
+            "<script>const é = 1; el.style</script>",
+            "<script>el.style.color = 'x",
+            "<script>el.style.color = '#f00'; const s = 'x",
+            "<script>/* unterminated",
+            "<script>const s = `unterminated",
+            "<script>// unterminated",
+            "<script>el.style.color = '#f00'; /*",
+            "<script>el.style.color = '#f00'; `",
+            "<script>el.style.color = '#f00'; /unterminated",
+        ];
+        for html in cases {
+            let lexed = lex_html(html);
+            for decl in &lexed.declarations {
+                assert!(
+                    decl.byte_start <= decl.byte_end && decl.byte_end <= html.len(),
+                    "{html}: bad span"
+                );
+                assert!(
+                    html.is_char_boundary(decl.byte_start) && html.is_char_boundary(decl.byte_end),
+                    "{html}: span is not a char boundary"
+                );
+                assert!(decl.line >= 1, "{html}: bad line");
+            }
+        }
+
+        let lexed = lex_html(cases[0]);
+        assert_eq!(
+            html_props(&lexed),
+            vec![("color".to_string(), "#f00".to_string())]
         );
     }
 }
