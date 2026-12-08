@@ -208,6 +208,35 @@ proptest! {
     }
 
     #[test]
+    fn length_fix_only_names_tokens_the_system_defines(
+        defs in prop::collection::vec(
+            (prop::sample::select(&["space", "sp", "size", "radius", "rounded", "type", "stroke", "mystery"][..]), 0u8..6, 0u32..64),
+            0..10,
+        ),
+        bad in 65u32..200,
+        prop_name in prop::sample::select(&["gap", "padding", "border-radius", "font-size", "border-width"][..]),
+    ) {
+        let mut tokens = String::from(":root{");
+        let mut names = Vec::new();
+        for (prefix, n, px) in &defs {
+            let name = format!("--{prefix}-{n}");
+            tokens.push_str(&format!("{name}:{px}px;"));
+            names.push(name);
+        }
+        tokens.push('}');
+        let html = format!("<style>.a{{{prop_name}:{bad}px}}</style>");
+        let report = check_artifact_strict(&html, &tokens);
+        for violation in &report.violations {
+            let mut rest = violation.fix.as_str();
+            while let Some(at) = rest.find("var(") {
+                rest = &rest[at + 4..];
+                let end = rest.find(')').unwrap_or(rest.len());
+                prop_assert!(names.iter().any(|n| n == &rest[..end]), "{} not in {:?}", &rest[..end], names);
+            }
+        }
+    }
+
+    #[test]
     fn artifact_ids_round_trip(kind in prop::sample::select(&Kind::STORED[..]), name in "[A-Za-z0-9_-]{1,40}") {
         let id = artifact_id(kind, &name);
         prop_assert_eq!(parse_artifact_id(&id), Some((kind, name.as_str())));

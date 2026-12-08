@@ -202,6 +202,25 @@ fn check_reports_violations_as_one_json_document_and_exit_one() {
 }
 
 #[test]
+fn check_length_fix_names_tokens_the_starter_system_defines() {
+    let ws = Workspace::new();
+    ws.init("demo");
+    ws.bind("demo");
+    let tokens = read(ws.system_dir("demo").join("tokens.css"));
+    assert!(tokens.contains("--space-3"), "starter tokens changed");
+
+    let bad = ws.work.path().join("gap.html");
+    fs::write(&bad, "<!doctype html><style>.a{gap:11px}</style>").unwrap();
+
+    let mut command = ws.run(&["check", bad.to_str().unwrap(), "--json"]);
+    let assert = command.assert().code(1);
+    let report = parse_json(&assert.get_output().stdout);
+    let fix = report["violations"][0]["fix"].as_str().expect("fix hint");
+    assert!(fix.contains("var(--space-"), "{fix}");
+    assert!(!fix.contains("--spacing-"), "{fix}");
+}
+
+#[test]
 fn check_missing_file_and_invalid_flag_use_the_exit_code_contract() {
     let ws = Workspace::new();
 
