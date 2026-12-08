@@ -8,6 +8,7 @@ All notable changes to loom. Format: [Keep a Changelog](https://keepachangelog.c
 - `install.sh` installs the latest release in one command: `curl -fsSL https://raw.githubusercontent.com/wreckage0907/loom/main/install.sh | sh`. It verifies the checksum, puts `loom` in `~/.local/bin`, and copies the agent skill to `~/.agents/skills` (and `~/.claude/skills` when Claude Code is installed).
 - `scripts/verify.sh` runs format-check, clippy, hygiene and the test suite in one deterministic pass.
 - `tests/core_purity.rs` parses every `src/core` file and rejects impure imports and paths structurally, so multiline `use` groups, aliases and comments cannot fool the hygiene regex.
+- `loom check` gates the lengths in `@media` and `@container` conditions: a breakpoint that is not a token value is an `off-system-length` violation with `prop: "@media"` (strict mode only). A breakpoint passes when it matches any length token; a zero length is exempt. The fix hint names the nearest breakpoint tokens (`--screen-*`, `--breakpoint-*`, `--bp-*`) by literal value, since `var()` cannot be used in a media or container condition, and asks for one when the system has none (#9).
 
 ### Changed
 - `docs/development.md` is now the full verification reference: the layers, the test map, determinism rules, CI jobs, optional deep checks, the core purity contract and troubleshooting.
@@ -17,6 +18,8 @@ All notable changes to loom. Format: [Keep a Changelog](https://keepachangelog.c
 
 ### Fixed
 - `loom check` fix hints for off-system lengths name the nearest tokens the system defines, such as `var(--space-3) (12px)`, instead of a `--spacing-*` prefix the system may not have (#6).
+
+- A `{` inside a quoted string between top-level rules, such as `[data-x="a{b"]`, no longer makes the lexer skip the rest of the stylesheet, so later declarations and breakpoints are checked. An escaped quote (`\'`) or an unterminated one is treated the same way.
 
 ### Removed
 - The unused `anyhow` dependency.

@@ -57,7 +57,10 @@ rules:
 - local custom-property definitions and `var()` fallbacks;
 - undefined `var(--missing)` references;
 - legend cross-check for `/* gap: ... */` values;
+- `px`, `rem` and `em` lengths inside `@media` and `@container` conditions, including range syntax (`400px <= width <= 700px`), against the union of the system's length pools; a zero length is exempt; `var()` cannot be used in a condition, so each breakpoint must be the literal value of a system length (an off-scale one is `off-system-length` with `prop: "@media"` or `"@container"`), with `em`/`rem` converted by `check.root_em_px`, and the fix names breakpoint tokens (a `-` or `_` separated name part of `screen`, `breakpoint` or `bp`, as in `--screen-md` or `--bp-lg`) when the system has them, otherwise it asks for one; `--lenient` skips it;
 - structural zeros and `COLOR_SKIP_PROPS` (`font-family`, `content`, animation names);
 - the merged YAML rules.
 
 A value passes if it traces to a token, is an alpha blend of a token color, or is gap-declared with a matching legend entry. `--lenient` preserves legacy behavior (zeros pass, local definitions trusted, no legend requirement). Exit `0` means clean.
+
+Out of scope: styles set by inline `<script>` (`el.style.color = "#f00"`, `setAttribute("style", …)`) are not scanned.
