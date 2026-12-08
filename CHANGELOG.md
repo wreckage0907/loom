@@ -15,6 +15,9 @@ All notable changes to loom. Format: [Keep a Changelog](https://keepachangelog.c
 - The loom skill gained a gate-first verification loop; its evaluation rubric no longer names a nonexistent `evaluate` command and writes reports as doc artifacts under the current store paths.
 - `scripts/hygiene.sh` also rejects `std::io`, `std::os`, `crate::browser` and `crate::catalog` inside `src/core`.
 
+### Fixed
+- `loom check` fix hints for off-system lengths name the nearest tokens the system defines, such as `var(--space-3) (12px)`, instead of a `--spacing-*` prefix the system may not have (#6).
+
 ### Removed
 - The unused `anyhow` dependency.
 

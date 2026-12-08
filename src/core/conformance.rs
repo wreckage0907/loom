@@ -152,6 +152,19 @@ pub struct TokenPools {
     vars: HashMap<String, String>,
     /// Tokens whose prefix gave no length hint (informational).
     unclassified: Vec<String>,
+    /// Custom properties holding exactly one literal length, in source order.
+    /// Fix hints name these, so a suggestion is always a token the system has.
+    length_tokens: Vec<LengthToken>,
+    /// Custom properties declared more than once with different values, such
+    /// as a dark-theme override.
+    redefined: HashSet<String>,
+}
+
+#[derive(Debug, Clone)]
+struct LengthToken {
+    name: String,
+    kind: LengthKind,
+    key: PxKey,
 }
 
 impl TokenPools {
@@ -161,6 +174,7 @@ impl TokenPools {
     /// covered by the lexer, so colors from either theme are accepted.
     pub fn from_tokens_css(tokens_css: &str, root_em_px: f64) -> Self {
         let mut pools = Self::default();
+        let mut shapes: HashMap<String, Option<PxKey>> = HashMap::new();
 
         for decl in &lex_css(tokens_css).declarations {
             for (_, rgba) in extract_colors(&decl.value, true) {
@@ -168,13 +182,22 @@ impl TokenPools {
                 pools.color_rgb.insert(rgba.rgb_tuple());
             }
 
-            let lens: HashSet<PxKey> = extract_lengths(&decl.value, root_em_px)
-                .into_iter()
-                .map(|(_, px)| px_key(px))
-                .collect();
+            let found = extract_lengths(&decl.value, root_em_px);
+            let lens: HashSet<PxKey> = found.iter().map(|(_, px)| px_key(*px)).collect();
 
             if decl.is_custom_prop {
                 pools.vars.insert(decl.prop.clone(), decl.value.clone());
+
+                let single = match found.as_slice() {
+                    [(literal, px)] if decl.value.trim() == literal => Some(px_key(*px)),
+                    _ => None,
+                };
+                if shapes
+                    .insert(decl.prop.clone(), single)
+                    .is_some_and(|prev| prev != single)
+                {
+                    pools.redefined.insert(decl.prop.clone());
+                }
 
                 // Reference parity: `--color-*` tokens contribute colors (above)
                 // but never lengths.
@@ -184,6 +207,13 @@ impl TokenPools {
                         pools.unclassified.push(decl.prop.clone());
                     }
                     pools.add_lengths(kind, &lens);
+                    if let Some(key) = single {
+                        pools.length_tokens.push(LengthToken {
+                            name: decl.prop.clone(),
+                            kind,
+                            key,
+                        });
+                    }
                 }
             } else if let Some(kind) = length_kind(&decl.prop) {
                 pools.add_lengths(kind, &lens);
@@ -230,6 +260,26 @@ impl TokenPools {
             LengthKind::Shadow => &self.shadow_lengths,
             LengthKind::Any => &self.any_lengths,
         }
+    }
+
+    /// Up to two tokens from the pool for `kind` whose value is closest to
+    /// `key`, as `(name, key)`. A token redefined with another value (a theme
+    /// override) is skipped, since no single value would be true for it. A
+    /// value appears once, under the first name that declares it; ties go to
+    /// the smaller value.
+    fn nearest_tokens(&self, kind: LengthKind, key: PxKey) -> Vec<(&str, PxKey)> {
+        let mut seen = HashSet::new();
+        let mut candidates: Vec<(&str, PxKey)> = self
+            .length_tokens
+            .iter()
+            .filter(|t| kind == LengthKind::Any || t.kind == kind || t.kind == LengthKind::Any)
+            .filter(|t| !self.redefined.contains(&t.name))
+            .filter(|t| seen.insert(t.key))
+            .map(|t| (t.name.as_str(), t.key))
+            .collect();
+        candidates.sort_by_key(|(_, k)| ((k - key).abs(), *k));
+        candidates.truncate(2);
+        candidates
     }
 
     /// Number of exact colors in the pool (useful for diagnostics/tests).
@@ -699,12 +749,22 @@ impl Checker<'_> {
                 where_text,
                 kind.pool_name()
             ),
-            fix: format!(
-                "Use a `--{}-*` token from tokens.css, or declare a gap with a matching legend entry.",
-                kind.pool_name()
-            ),
+            fix: length_fix(&self.pools.nearest_tokens(kind, key)),
         });
     }
+}
+
+fn length_fix(nearest: &[(&str, PxKey)]) -> String {
+    let tail = "or declare a gap with a matching legend entry.";
+    if nearest.is_empty() {
+        return format!("Use a length token from tokens.css, {tail}");
+    }
+    let named = nearest
+        .iter()
+        .map(|(name, key)| format!("var({name}) ({})", format_px(px_from_key(*key))))
+        .collect::<Vec<_>>()
+        .join(" or ");
+    format!("Use {named} from tokens.css, {tail}")
 }
 
 fn fmt_color(color: Rgba) -> String {
@@ -1401,6 +1461,82 @@ mod tests {
         let report = check_artifact_strict(bad, PREFIX_TOKENS);
         assert_eq!(report.violations.len(), 1, "{:?}", report.violations);
         assert_eq!(report.violations[0].rule, "off-system-color");
+    }
+
+    fn length_fix_for(tokens: &str, css: &str) -> String {
+        let html = format!("<style>{css}</style>");
+        let report = check_artifact_strict(&html, tokens);
+        assert_eq!(report.violations.len(), 1, "{:?}", report.violations);
+        report.violations[0].fix.clone()
+    }
+
+    #[test]
+    fn length_fix_names_the_nearest_real_tokens() {
+        let tokens = ":root{--space-1:4px;--space-2:8px;--space-3:12px;--space-4:16px}";
+        let fix = length_fix_for(tokens, ".a{gap:11px}");
+        assert!(
+            fix.starts_with("Use var(--space-3) (12px) or var(--space-2) (8px) from tokens.css, "),
+            "{fix}"
+        );
+        assert!(!fix.contains("--spacing-"), "{fix}");
+    }
+
+    #[test]
+    fn length_fix_follows_the_systems_own_prefix() {
+        let tokens =
+            ":root{--sp-a:4px;--sp-b:10px;--size-wide:40px;--rounded-pill:999px;--type-body:16px}";
+        let fix = length_fix_for(tokens, ".a{padding:9px}");
+        assert!(fix.contains("var(--sp-b) (10px)"), "{fix}");
+        assert!(fix.contains("var(--sp-a) (4px)"), "{fix}");
+        assert!(!fix.contains("--rounded-pill"), "{fix}");
+        assert!(!fix.contains("--type-body"), "{fix}");
+    }
+
+    #[test]
+    fn length_fix_stays_inside_the_pool_of_the_property() {
+        let tokens = ":root{--space-2:8px;--radius-card:20px;--type-body:16px}";
+        let fix = length_fix_for(tokens, ".a{border-radius:19px}");
+        assert!(fix.contains("var(--radius-card) (20px)"), "{fix}");
+        assert!(!fix.contains("--space-2"), "{fix}");
+    }
+
+    #[test]
+    fn length_fix_skips_multi_value_tokens_and_lists_each_value_once() {
+        let tokens =
+            ":root{--elevation-1:0 1px 2px #000;--space-2:8px;--gap-md:8px;--space-3:12px}";
+        let fix = length_fix_for(tokens, ".a{gap:9px}");
+        assert!(!fix.contains("--elevation"), "{fix}");
+        assert!(fix.contains("var(--space-2) (8px)"), "{fix}");
+        assert!(!fix.contains("--gap-md"), "{fix}");
+    }
+
+    #[test]
+    fn length_fix_skips_tokens_a_theme_redefines() {
+        let tokens = ":root{--space-a:4px;--space-b:8px}\n[data-theme=\"dark\"]{--space-a:12px}";
+        let fix = length_fix_for(tokens, ".a{gap:11px}");
+        assert!(!fix.contains("--space-a"), "{fix}");
+        assert!(fix.contains("var(--space-b) (8px)"), "{fix}");
+
+        let same = ":root{--space-a:12px}\n[data-theme=\"dark\"]{--space-a:12px}";
+        let fix = length_fix_for(same, ".a{gap:11px}");
+        assert!(fix.contains("var(--space-a) (12px)"), "{fix}");
+    }
+
+    #[test]
+    fn length_fix_ignores_unit_spelling_when_comparing_redefinitions() {
+        let tokens = ":root{--space-a:1rem}\n[data-theme=\"dark\"]{--space-a:16px}";
+        let fix = length_fix_for(tokens, ".a{gap:15px}");
+        assert!(fix.contains("var(--space-a) (16px)"), "{fix}");
+    }
+
+    #[test]
+    fn length_fix_without_length_tokens_does_not_invent_a_prefix() {
+        let fix = length_fix_for(":root{--color-text:#35333a}", ".a{gap:11px}");
+        assert!(
+            fix.starts_with("Use a length token from tokens.css"),
+            "{fix}"
+        );
+        assert!(!fix.contains("var("), "{fix}");
     }
 
     #[test]
