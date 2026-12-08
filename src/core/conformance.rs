@@ -291,13 +291,14 @@ impl TokenPools {
         candidates
     }
 
-    /// Up to two breakpoint tokens whose value is closest to `key`, as
-    /// `(name, key)`. A breakpoint token is a single-literal-length custom
-    /// property whose name has a `screen`, `screens`, `breakpoint`,
-    /// `breakpoints` or `bp` segment when split on `-` / `_`. Redefined
-    /// tokens are skipped, a value appears once under the first name, and
-    /// ties go to the smaller value.
-    fn nearest_breakpoint_tokens(&self, key: PxKey) -> Vec<(&str, PxKey)> {
+    /// Up to [`BREAKPOINT_SCALE_CAP`] breakpoint tokens, sorted ascending by
+    /// value for display, as `(name, key)`. The tokens kept are the ones
+    /// closest to `key`, so a far-off value still lists a nearby scale. A
+    /// breakpoint token is a single-literal-length custom property whose name
+    /// has a `screen`, `screens`, `breakpoint`, `breakpoints` or `bp` segment
+    /// when split on `-` / `_`. Redefined tokens are skipped, a value appears
+    /// once under the first name, and ties go to the smaller value.
+    fn closest_breakpoint_tokens(&self, key: PxKey) -> Vec<(&str, PxKey)> {
         let mut seen = HashSet::new();
         let mut candidates: Vec<(&str, PxKey)> = self
             .length_tokens
@@ -308,7 +309,8 @@ impl TokenPools {
             .map(|t| (t.name.as_str(), t.key))
             .collect();
         candidates.sort_by_key(|(_, k)| ((k - key).abs(), *k));
-        candidates.truncate(2);
+        candidates.truncate(BREAKPOINT_SCALE_CAP);
+        candidates.sort_by_key(|(_, k)| *k);
         candidates
     }
 
@@ -811,7 +813,7 @@ impl Checker<'_> {
         let fix = match site {
             LengthSite::Declaration => length_fix(&self.pools.nearest_tokens(kind, key)),
             LengthSite::Condition => {
-                condition_length_fix(&self.pools.nearest_breakpoint_tokens(key))
+                condition_length_fix(&self.pools.closest_breakpoint_tokens(key))
             }
         };
 
@@ -844,17 +846,21 @@ fn length_fix(nearest: &[(&str, PxKey)]) -> String {
     format!("Use {named} from tokens.css, {tail}")
 }
 
-fn condition_length_fix(nearest: &[(&str, PxKey)]) -> String {
-    let tail = "since a CSS variable cannot be used in a media or container condition, or declare a gap with a matching legend entry.";
-    if nearest.is_empty() {
-        return format!("Add a breakpoint token such as --screen-md to tokens.css and write its literal value, {tail}");
+/// How many breakpoint tokens a condition fix hint lists at most.
+const BREAKPOINT_SCALE_CAP: usize = 6;
+
+fn condition_length_fix(closest: &[(&str, PxKey)]) -> String {
+    if closest.is_empty() {
+        return "Add a breakpoint token such as --screen-md to tokens.css and write its literal value, since a CSS variable cannot be used in a media or container condition, or declare a gap with a matching legend entry.".to_string();
     }
-    let named = nearest
+    let scale = closest
         .iter()
         .map(|(name, key)| format!("{} ({name})", format_px(px_from_key(*key))))
         .collect::<Vec<_>>()
-        .join(" or ");
-    format!("Write the literal value of a breakpoint token, such as {named}, {tail}")
+        .join(", ");
+    format!(
+        "The system's breakpoints are {scale}. Write the literal value of one of them, add a breakpoint token for the value you need, or declare a gap with a matching legend entry. A CSS variable cannot be used in a media or container condition."
+    )
 }
 
 /// Whether a custom-property name reads as a breakpoint, such as
@@ -2075,7 +2081,7 @@ mod tests {
     }
 
     #[test]
-    fn off_scale_media_condition_fails_with_a_literal_fix() {
+    fn off_scale_media_condition_fails_with_a_scale_fix() {
         let html = "<style>\n@media (max-width: 613px) {\n  .a { color: var(--ink) }\n}\n</style>";
         let report = check_artifact_strict(html, SCREEN_TOKENS);
         assert_eq!(report.violations.len(), 1, "{:?}", report.violations);
@@ -2090,12 +2096,21 @@ mod tests {
             violation.message
         );
         assert!(
-            violation.fix.contains("768px (--screen-md)"),
+            violation.fix.starts_with(
+                "The system's breakpoints are 640px (--screen-sm), 768px (--screen-md)."
+            ),
             "{}",
             violation.fix
         );
         assert!(
-            violation.fix.contains("640px (--screen-sm)"),
+            violation.fix.contains("add a breakpoint token"),
+            "{}",
+            violation.fix
+        );
+        assert!(
+            violation
+                .fix
+                .contains("declare a gap with a matching legend entry"),
             "{}",
             violation.fix
         );
@@ -2131,8 +2146,47 @@ mod tests {
         let report = check_artifact_strict(html, tokens);
         assert_eq!(report.violations.len(), 1, "{:?}", report.violations);
         let fix = &report.violations[0].fix;
-        assert!(fix.contains("--screen-sm"), "{fix}");
+        assert!(
+            fix.contains("The system's breakpoints are 640px (--screen-sm)."),
+            "{fix}"
+        );
         assert!(!fix.contains("--max-width-xl"), "{fix}");
+        assert!(!fix.contains("var("), "{fix}");
+    }
+
+    #[test]
+    fn condition_fix_names_a_far_off_token_as_part_of_the_scale() {
+        let tokens = ":root{--ink:#35333a;--screen-sm:320px}";
+        let html = "<style>@media (max-width: 2000px) { .a { color: var(--ink) } }</style>";
+        let report = check_artifact_strict(html, tokens);
+        assert_eq!(report.violations.len(), 1, "{:?}", report.violations);
+        let fix = &report.violations[0].fix;
+        assert!(
+            fix.contains("The system's breakpoints are 320px (--screen-sm)"),
+            "{fix}"
+        );
+        assert!(fix.contains("add a breakpoint token"), "{fix}");
+        assert!(!fix.contains("var("), "{fix}");
+    }
+
+    #[test]
+    fn condition_fix_caps_the_scale_at_six_and_lists_it_ascending() {
+        let tokens = ":root{--ink:#35333a;--screen-xs:320px;--screen-sm:480px;\
+                      --screen-md:640px;--screen-lg:768px;--screen-xl:1024px;\
+                      --screen-2xl:1280px;--screen-3xl:1536px;--screen-4xl:1920px}";
+        let html = "<style>@media (max-width: 1000px) { .a { color: var(--ink) } }</style>";
+        let report = check_artifact_strict(html, tokens);
+        assert_eq!(report.violations.len(), 1, "{:?}", report.violations);
+        let fix = &report.violations[0].fix;
+        let ascending = ["480px", "640px", "768px", "1024px", "1280px", "1536px"];
+        let positions: Vec<usize> = ascending
+            .iter()
+            .filter_map(|value| fix.find(value))
+            .collect();
+        assert_eq!(positions.len(), ascending.len(), "{fix}");
+        assert!(positions.windows(2).all(|pair| pair[0] < pair[1]), "{fix}");
+        assert!(!fix.contains("320px"), "{fix}");
+        assert!(!fix.contains("1920px"), "{fix}");
         assert!(!fix.contains("var("), "{fix}");
     }
 
