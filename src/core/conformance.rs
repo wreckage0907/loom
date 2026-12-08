@@ -672,6 +672,7 @@ pub fn check_artifact(html_or_css: &str, tokens_css: &str, opts: &CheckOptions) 
     }
 
     let mut violations = std::mem::take(&mut checker.violations);
+    order_by_line(&mut violations);
     let used_gap_colors = std::mem::take(&mut checker.used_gap_colors);
     let used_gap_lengths = std::mem::take(&mut checker.used_gap_lengths);
 
@@ -694,6 +695,16 @@ pub fn check_artifact(html_or_css: &str, tokens_css: &str, opts: &CheckOptions) 
         stats,
         guidance_checklist,
     }
+}
+
+/// Stable-sort violations by source line, ascending.
+///
+/// The checker discovers declarations by context (style blocks, then
+/// attributes), then conditions in a second pass, so its output is not in
+/// source order. Same-line violations keep discovery order, and file-level
+/// rule violations appended by `evaluate_rules` afterwards never move.
+pub fn order_by_line(violations: &mut [Violation]) {
+    violations.sort_by_key(|violation| violation.line);
 }
 
 /// Strict-mode convenience wrapper.
@@ -2297,5 +2308,64 @@ mod tests {
         assert_eq!(report.violations.len(), 1, "{:?}", report.violations);
         assert_eq!(report.violations[0].prop, "@media");
         assert_eq!(report.violations[0].line, 1);
+    }
+
+    #[test]
+    fn violations_sort_condition_before_a_later_declaration() {
+        let html = "<style>\n.a { color: var(--ink) }\n\
+                    @media (max-width: 613px) { .b { color: var(--ink) } }\n\
+                    .c { color: var(--ink) }\n.d { padding: 7px }\n</style>";
+        let report = check_artifact_strict(html, SCREEN_TOKENS);
+        assert_eq!(report.violations.len(), 2, "{:?}", report.violations);
+        assert_eq!(report.violations[0].line, 3);
+        assert_eq!(report.violations[0].prop, "@media");
+        assert_eq!(report.violations[1].line, 5);
+        assert_eq!(report.violations[1].prop, "padding");
+    }
+
+    #[test]
+    fn style_attribute_violation_sorts_before_a_later_style_block() {
+        let mut html = String::from("<!doctype html>\n<div style=\"color:#999999\">x</div>\n");
+        for _ in 0..7 {
+            html.push('\n');
+        }
+        html.push_str("<style>.a{color:#abcdef}</style>");
+
+        let report = check_artifact_strict(&html, SCREEN_TOKENS);
+        assert_eq!(report.violations.len(), 2, "{:?}", report.violations);
+        assert_eq!(report.violations[0].line, 2);
+        assert_eq!(report.violations[0].value, "#999999");
+        assert_eq!(report.violations[1].line, 10);
+        assert_eq!(report.violations[1].value, "#abcdef");
+    }
+
+    #[test]
+    fn same_line_violations_keep_discovery_order() {
+        let html = "<style>.a{border:3px solid #999999}</style>";
+        let report = check_artifact_strict(html, TOKENS);
+        assert_eq!(report.violations.len(), 2, "{:?}", report.violations);
+        assert_eq!(report.violations[0].line, 1);
+        assert_eq!(report.violations[0].rule, "off-system-color");
+        assert_eq!(report.violations[1].line, 1);
+        assert_eq!(report.violations[1].rule, "off-system-length");
+    }
+
+    #[test]
+    fn file_level_rule_violations_stay_last() {
+        let opts = with_rules(vec![merged_rule(
+            "no-important",
+            EnforceRule::ForbidPattern {
+                scope: Some(PatternScope::Css),
+                pattern: "!important".to_string(),
+            },
+        )]);
+        let html = "<style>\n.a { color: var(--ink) !important }\n\n\n\
+                    .b { color: #999999 }\n</style>";
+        let report = check_artifact(html, SCREEN_TOKENS, &opts);
+        assert_eq!(report.violations.len(), 2, "{:?}", report.violations);
+        assert_eq!(report.violations[0].line, 5);
+        assert_eq!(report.violations[0].rule, "off-system-color");
+        assert_eq!(report.violations[1].line, 2);
+        assert_eq!(report.violations[1].rule, "no-important");
     }
 }
