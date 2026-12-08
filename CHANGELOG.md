@@ -6,6 +6,17 @@ All notable changes to loom. Format: [Keep a Changelog](https://keepachangelog.c
 
 ### Added
 - `install.sh` installs the latest release in one command: `curl -fsSL https://raw.githubusercontent.com/wreckage0907/loom/main/install.sh | sh`. It verifies the checksum, puts `loom` in `~/.local/bin`, and copies the agent skill to `~/.agents/skills` (and `~/.claude/skills` when Claude Code is installed).
+- `scripts/verify.sh` runs format-check, clippy, hygiene and the test suite in one deterministic pass.
+- `tests/core_purity.rs` parses every `src/core` file and rejects impure imports and paths structurally, so multiline `use` groups, aliases and comments cannot fool the hygiene regex.
+
+### Changed
+- `docs/development.md` is now the full verification reference: the layers, the test map, determinism rules, CI jobs, optional deep checks, the core purity contract and troubleshooting.
+- `AGENTS.md` names the cheapest check for each kind of change, defines what is deliberately not used, and requires the verifier's output as evidence.
+- The loom skill gained a gate-first verification loop; its evaluation rubric no longer names a nonexistent `evaluate` command and writes reports as doc artifacts under the current store paths.
+- `scripts/hygiene.sh` also rejects `std::io`, `std::os`, `crate::browser` and `crate::catalog` inside `src/core`.
+
+### Removed
+- The unused `anyhow` dependency.
 
 ## [0.1.1] - 2026-12-07
 

@@ -28,7 +28,12 @@ report "dbg!, todo!, or unimplemented!" '\b(dbg!|todo!|unimplemented!)\s*\('
 
 # src/core is pure: no filesystem, environment, process, network, threads,
 # clocks, terminal or CLI crates, and no reach back into the impure layers.
-core_hits=$(grep -nE 'std::(fs|env|process|net|thread)\b|std::\{[^}]*\b(fs|env|process|net|thread)\b|SystemTime|Instant::now|(Utc|Local)::now|\b(crossterm|ratatui|clap)::|crate::(store|commands|tui|output|harvest|cli)\b' -r --include='*.rs' src/core 2>/dev/null || true)
+# `std::io` and `std::os` are banned too: they can reach the terminal, the
+# environment or platform file APIs without naming `std::fs`.
+# This is the fast, line-based check. tests/core_purity.rs parses the AST and
+# is the authority for the same boundary: multiline use groups, aliases,
+# comments and strings.
+core_hits=$(grep -nE 'std::(fs|env|process|net|thread|io|os)\b|std::\{[^}]*\b(fs|env|process|net|thread|io|os)\b|SystemTime|Instant::now|(Utc|Local)::now|\b(crossterm|ratatui|clap)::|crate::(store|commands|tui|output|harvest|cli|browser|catalog)\b' -r --include='*.rs' src/core 2>/dev/null || true)
 if [[ -n "$core_hits" ]]; then
   printf 'hygiene: src/core must stay pure (no fs, env, process, clock, tui or cli)\n%s\n' "$core_hits" >&2
   status=1

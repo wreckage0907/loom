@@ -15,7 +15,6 @@ name = "loom"
 path = "src/main.rs"
 
 [dependencies]
-anyhow = "1.0"
 anstream = "0.6"
 anstyle = "1.0"
 chrono = { version = "0.4", features = ["serde"] }
@@ -42,6 +41,7 @@ assert_cmd = "2.0"
 insta = { version = "1.42", features = ["json", "yaml"] }
 predicates = "3.1"
 proptest = "1.6"
+syn = { version = "2", features = ["full", "visit"] }
 
 [lints.rust]
 unsafe_code = "forbid"

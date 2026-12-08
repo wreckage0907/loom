@@ -23,7 +23,7 @@ pages=(
   "rules.md|Rules-and-the-gate|YAML Do/Don't rules, enforce kinds and what loom check checks"
   "agent-contract.md|Agent-contract|Exit codes and the JSON error envelope"
   "skills.md|Skills|The agent skill that ships with loom"
-  "development.md|Development|Building, testing and the verification layers"
+  "development.md|Development|Building, the verification layers, the test map and CI"
 )
 
 title_of() {
