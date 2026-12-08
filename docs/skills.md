@@ -4,7 +4,7 @@ The binary is the product. One skill, `skills/loom`, teaches agents to author ev
 
 | File | What it covers |
 |---|---|
-| `SKILL.md` | The artifact model, the agent contract, a recipe per request, and the command list |
+| `SKILL.md` | The artifact model, the agent contract, the gate-first verification loop, a recipe per request, and the command list |
 | `references/design-system.md` | Gathering evidence, naming tokens by role, rules with numbers, recipes, comparing candidates, re-extracting |
 | `references/extraction.md` | Reading tokens by hand from Compose, Flutter, Tailwind and CSS codebases |
 | `references/artboard.md` | Capture, variants, the same screens on several systems, critique, canvas conventions |

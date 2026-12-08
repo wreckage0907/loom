@@ -153,12 +153,13 @@ The reference lives in the [wiki](https://github.com/wreckage0907/loom/wiki):
 | [Rules and the gate](https://github.com/wreckage0907/loom/wiki/Rules-and-the-gate) | YAML Do/Don't rules, `enforce` kinds and what `loom check` checks |
 | [Agent contract](https://github.com/wreckage0907/loom/wiki/Agent-contract) | Exit codes and the JSON error envelope |
 | [Skills](https://github.com/wreckage0907/loom/wiki/Skills) | The agent skill that ships with loom |
+| [Development](https://github.com/wreckage0907/loom/wiki/Development) | Building, the verification layers, the test map and the CI jobs |
 
 The wiki is generated from [`docs/`](docs/), so a docs change goes through a pull request like any other.
 
 ## Contributing
 
-Issues and pull requests are welcome. [Development](https://github.com/wreckage0907/loom/wiki/Development) covers building and testing, and [AGENTS.md](AGENTS.md) has the conventions: conventional commits, and `cargo test`, clippy and `scripts/hygiene.sh` all green.
+Issues and pull requests are welcome. [Development](https://github.com/wreckage0907/loom/wiki/Development) covers building and testing, and [AGENTS.md](AGENTS.md) has the conventions: conventional commits, and `scripts/verify.sh` (format, clippy, hygiene and tests) green.
 
 ## License
 

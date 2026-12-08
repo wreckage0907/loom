@@ -1,11 +1,12 @@
 # Evaluate — principles-based scoring, with sources
 
 Not opinion: a scored audit against frameworks that survived decades of
-real-world use. Two targets:
+real-world use. Two targets, both run by the agent (there is no `evaluate`
+subcommand):
 
-- **`evaluate <artifact>`** — score a generated design (landing page,
+- **Artifact evaluation** — score a generated design (landing page,
   artboard, prototype).
-- **`evaluate --system`** — audit the design system itself, to keep
+- **Design-system self-audit** — audit the system itself, to keep
   perfecting local design tooling.
 
 ## Part 1 — Artifact evaluation
@@ -32,7 +33,11 @@ Then score each category **0–5** from the actual artifact code. Anchors:
 | 8 | **Accessibility** (WCAG 2.2, w3.org/WAI/standards-guidelines/wcag; M3 accessibility, m3.material.io/foundations/designing) | Body text ≥4.5:1, large ≥3:1 on its actual background; targets ≥44px (≥24px minimum); meaning never color-only; real heading structure; focus visible; keyboard operable |
 | 9 | **Data & content integrity** (domain) | Totals consistent with rows; locale grouping everywhere; tabular figures in columns; claims match what the product actually ships |
 
-Output (`~/.loom/systems/<slug>/evaluations/<artifact-stem>.md`):
+Write the report as a doc artifact so the human finds it in `loom`, piping the
+markdown on stdin so no file lands in their repo:
+`loom new doc evaluate-<artifact-stem> --title "<title>" --from - --json`.
+(If the human keeps evaluations beside the system instead,
+`~/.loom/systems/<slug>/evaluations/<artifact-stem>.md` is the place.)
 
 ```markdown
 ## Evaluation: <artifact>
@@ -58,10 +63,12 @@ category can't be evaluated from the artifact (e.g. states not shown), say
 so and exclude it from **both** the total and the denominator, noting
 what input would resolve it.
 
-## Part 2 — Design-system self-audit (`evaluate --system`)
+## Part 2 — Design-system self-audit
 
-Audits the workspace's `design-system/` so the tooling itself keeps
-improving. Checklist-style (shape borrowed from designsystemchecklist.com,
+Audits `~/.loom/systems/<slug>/` so the tooling itself keeps
+improving. Start with `loom show <slug> --json` and `loom check` on the
+style guide, then read the tokens and `loom.yaml` directly. Checklist-style
+(shape borrowed from designsystemchecklist.com,
 founded on public systems like Material, IBM Carbon, Ant). Every item ends
 **pass / fail / can't tell**, with the evidence, and failures get a fix.
 
@@ -82,6 +89,7 @@ founded on public systems like Material, IBM Carbon, Ant). Every item ends
 7. **Freshness** — Provenance date in `loom.yaml` vs source's last change to theme files;
    re-extract if stale (Flow: update).
 
-Output next to the system: `design-system/AUDIT.md`, with a total
+Output as a doc artifact (`loom new doc audit-<slug> --title "<title>" --from - --json`,
+markdown on stdin) or at `~/.loom/systems/<slug>/AUDIT.md`, with a total
 (pass/fail per section) and the ordered fix list. Re-run after fixes;
 the audit is how the tooling gets better over time, not a one-time badge.

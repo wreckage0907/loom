@@ -1119,7 +1119,6 @@ version = "0.1.1"
 dependencies = [
  "anstream 0.6.21",
  "anstyle",
- "anyhow",
  "assert_cmd",
  "chrono",
  "clap",
@@ -1138,6 +1137,7 @@ dependencies = [
  "serde_json",
  "serde_path_to_error",
  "serde_yaml_ng",
+ "syn 2.0.119",
  "tempfile",
  "thiserror 2.0.21",
  "unicode-width",
