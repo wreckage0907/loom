@@ -142,34 +142,28 @@ pub(crate) fn collect_chrome(parts: &[&str]) -> (Vec<String>, Vec<String>) {
 /// Generated pages inline the system's `tokens.css` verbatim, and the gate
 /// checks condition lengths even there, so a breakpoint only a token file
 /// defines must be gap-declared in the manifest like chrome literals.
-fn condition_length_values(css: &str) -> Vec<f64> {
-    let mut values = Vec::new();
+fn condition_length_literals(css: &str) -> Vec<String> {
+    let mut literals = Vec::new();
     for condition in &lex_css(css).conditions {
-        for (_, px) in extract_lengths(&condition.condition, PX_PER_EM) {
-            values.push(px);
+        for (literal, _) in extract_lengths(&condition.condition, PX_PER_EM) {
+            literals.push(literal);
         }
     }
-    values
+    literals
 }
 
-/// Add a CSS text's condition lengths to formatted chrome lengths, keeping
-/// numeric order and removing duplicates.
-fn merge_condition_lengths(lengths: Vec<String>, css: &str) -> Vec<String> {
-    let mut values: Vec<f64> = lengths
-        .iter()
-        .filter_map(|length| {
-            length
-                .strip_suffix("px")
-                .and_then(|number| number.parse::<f64>().ok())
-        })
-        .collect();
-    values.extend(condition_length_values(css));
-    values.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    values.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
-    values
-        .into_iter()
-        .map(crate::core::normalize::format_px)
-        .collect()
+/// Add a CSS text's condition lengths to formatted chrome lengths.
+///
+/// Lengths stay as written (`40em`, not converted to px): the gate reads the
+/// manifest back with the system's own `root_em_px`, so conversion must not
+/// happen here at the default size.
+fn merge_condition_lengths(mut lengths: Vec<String>, css: &str) -> Vec<String> {
+    for literal in condition_length_literals(css) {
+        if !lengths.contains(&literal) {
+            lengths.push(literal);
+        }
+    }
+    lengths
 }
 
 pub(crate) fn manifest_comment(colors: &[String], lengths: &[String], label: &str) -> String {
@@ -1850,6 +1844,39 @@ mod tests {
                 .lengths
                 .iter()
                 .any(|length| length == "613px"),
+            "{:?}",
+            report.gaps_used
+        );
+    }
+
+    #[test]
+    fn style_guide_em_breakpoint_passes_at_a_custom_root_em() {
+        let css = format!("{PENNY_STYLE}\n@media (min-width: 40em) {{ :root {{ --oil: 1px }} }}\n");
+        let doc = parse_tokens_css(&css);
+        let input = penny_input(&doc, &css, &[], &[], &[]);
+        let html = render_style_guide(&input);
+        let report = crate::core::conformance::check_artifact(
+            &html,
+            &css,
+            &crate::core::conformance::CheckOptions {
+                root_em_px: 10.0,
+                ..crate::core::conformance::CheckOptions::default()
+            },
+        );
+        // Chrome em lengths are collected at the default root size, so at a
+        // custom root they can still mismatch below; the media condition
+        // itself must be covered at the system's own root size.
+        assert!(
+            report.violations.iter().all(|v| v.prop != "@media"),
+            "{:?}",
+            report.violations
+        );
+        assert!(
+            report
+                .gaps_used
+                .lengths
+                .iter()
+                .any(|length| length == "400px"),
             "{:?}",
             report.gaps_used
         );
