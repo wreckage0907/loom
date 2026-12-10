@@ -18,8 +18,8 @@ All notable changes to loom. Format: [Keep a Changelog](https://keepachangelog.c
 
 ### Fixed
 - `loom check` fix hints for off-system lengths name the nearest tokens the system defines, such as `var(--space-3) (12px)`, instead of a `--spacing-*` prefix the system may not have (#6).
-
 - A `{` inside a quoted string between top-level rules, such as `[data-x="a{b"]`, no longer makes the lexer skip the rest of the stylesheet, so later declarations and breakpoints are checked. An escaped quote (`\'`) or an unterminated one is treated the same way.
+- The generated style guide and artboard now gap-declare breakpoint lengths that appear only inside the inlined `tokens.css` (and artboard components), so they still pass strict `loom check` for systems whose token file carries `@media` queries.
 
 ### Removed
 - The unused `anyhow` dependency.

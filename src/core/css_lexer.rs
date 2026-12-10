@@ -348,7 +348,32 @@ fn condition_at_rule(text: &str) -> Option<(ConditionAtRule, usize)> {
 }
 
 /// Record the condition of an `@media` / `@container` prelude at `lo..hi`.
+/// First non-filler, non-comment index in `lo..hi`, so ordinary selectors
+/// never pay for a stripped prelude string.
+fn first_prelude_content(src: &Source, lo: usize, hi: usize) -> Option<usize> {
+    let mut i = lo;
+    while i < hi {
+        if is_comment_start(src, i, hi) {
+            let (end, _) = read_comment(src, i, hi);
+            i = end;
+            continue;
+        }
+        if is_prelude_filler(src.chars[i]) {
+            i += 1;
+            continue;
+        }
+        return Some(i);
+    }
+    None
+}
+
 fn record_condition(src: &Source, lo: usize, hi: usize, out: &mut LexedCss) {
+    let Some(first) = first_prelude_content(src, lo, hi) else {
+        return;
+    };
+    if src.chars[first] != '@' {
+        return;
+    }
     let Some((at, end, stripped)) = condition_text(src, lo, hi) else {
         return;
     };
