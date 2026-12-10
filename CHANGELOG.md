@@ -15,7 +15,7 @@ All notable changes to loom. Format: [Keep a Changelog](https://keepachangelog.c
 - `AGENTS.md` names the cheapest check for each kind of change, defines what is deliberately not used, and requires the verifier's output as evidence.
 - The loom skill gained a gate-first verification loop; its evaluation rubric no longer names a nonexistent `evaluate` command and writes reports as doc artifacts under the current store paths.
 - `scripts/hygiene.sh` also rejects `std::io`, `std::os`, `crate::browser` and `crate::catalog` inside `src/core`.
-- `loom check` lists violations in source order instead of the order the checker found them (#13).
+- `loom check` lists core violations (colors, lengths, undefined `var()`, media conditions) in source order instead of the order the checker found them; YAML rule violations still come last (#13).
 
 ### Fixed
 - `loom check` fix hints for an off-scale breakpoint name the system's breakpoint scale (up to the 6 closest, ascending) instead of a single near value, which could read as "shrink the query". The hint also offers adding a breakpoint token or declaring a gap (#12).

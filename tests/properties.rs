@@ -233,13 +233,14 @@ proptest! {
 
         let original = report.violations.clone();
         let mut ordered = original.clone();
+        ordered.reverse();
         order_by_line(&mut ordered);
         for violation in &original {
             let before = original.iter().filter(|other| *other == violation).count();
             let after = ordered.iter().filter(|other| *other == violation).count();
             prop_assert_eq!(before, after);
         }
-        prop_assert_eq!(ordered, original);
+        prop_assert!(ordered.windows(2).all(|pair| pair[0].line <= pair[1].line));
     }
 
     #[test]

@@ -6,7 +6,7 @@ Rust CLI that owns design systems in a global store (`~/.loom/`) and gates HTML/
 ```bash
 cargo build                                    # binary: target/debug/loom
 scripts/verify.sh                              # one pass: fmt-check + clippy + hygiene + tests
-cargo test --locked                            # 286 tests: unit + integration + parity + properties (~2s)
+cargo test --locked                            # 292 tests: unit + integration + parity + properties (~2s)
 cargo fmt --all -- --check
 cargo clippy --all-targets --locked -- -D warnings
 scripts/hygiene.sh                             # banners, task markers, commented-out code, core purity
