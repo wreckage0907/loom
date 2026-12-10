@@ -739,6 +739,12 @@ fn script_block_re() -> &'static Regex {
     static_regex!(r"(?is)<script\b([^>]*)>(.*?)(?:</script\s*>|$)")
 }
 
+/// Closed scripts only, used to tell `<!--` inside script text from a real
+/// HTML comment.
+fn closed_script_re() -> &'static Regex {
+    static_regex!(r"(?is)<script\b[^>]*>.*?</script\s*>")
+}
+
 fn script_src_re() -> &'static Regex {
     static_regex!(r"(?i)(?:^|\s)src\s*=")
 }
@@ -1568,8 +1574,21 @@ pub fn lex_html(html: &str) -> LexedStyles {
     // and a script inside a comment or `<style>` block never runs. Comments are
     // blanked (offsets preserved) before matching, so an unclosed `<script>`
     // inside a comment cannot swallow every later script; discarding its
-    // match afterwards would hide them all.
-    let script_text = blank_comment_ranges(html, &comment_ranges);
+    // match afterwards would hide them all. Comments starting inside a closed
+    // script or style block are script/CSS text, not HTML comments, and stay.
+    let closed_script_ranges: Vec<(usize, usize)> = closed_script_re()
+        .find_iter(html)
+        .map(|found| (found.start(), found.end()))
+        .collect();
+    let blank_ranges: Vec<(usize, usize)> = comment_ranges
+        .iter()
+        .copied()
+        .filter(|(start, _)| {
+            !inside_ranges(*start, &closed_script_ranges)
+                && !inside_ranges(*start, &style_block_ranges)
+        })
+        .collect();
+    let script_text = blank_comment_ranges(html, &blank_ranges);
     for captures in script_block_re().captures_iter(&script_text) {
         let Some(whole) = captures.get(0) else {
             continue;
@@ -2239,6 +2258,23 @@ mod tests {
             vec![("color".to_string(), "#f00".to_string())]
         );
         assert_eq!(lexed.declarations[0].line, 2);
+    }
+
+    #[test]
+    fn comment_markers_inside_script_text_do_not_hide_writes() {
+        let html = "<script>\n<!--\nel.style.color = '#f00';\n//-->\n</script>";
+        let lexed = lex_html(html);
+        assert_eq!(
+            html_props(&lexed),
+            vec![("color".to_string(), "#f00".to_string())]
+        );
+
+        let html = "<script>const a = '<!--'; el.style.color = '#f00'; const b = '-->';</script>";
+        let lexed = lex_html(html);
+        assert_eq!(
+            html_props(&lexed),
+            vec![("color".to_string(), "#f00".to_string())]
+        );
     }
 
     #[test]
