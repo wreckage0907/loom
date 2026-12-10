@@ -273,6 +273,35 @@ fn check_gates_media_condition_lengths() {
 }
 
 #[test]
+fn check_reports_violations_in_source_order() {
+    let ws = Workspace::new();
+    ws.init("demo");
+    ws.bind("demo");
+
+    let tokens = ws.system_dir("demo").join("tokens.css");
+    fs::write(&tokens, ":root{--ink:#0f172a;--screen-md:768px}\n").unwrap();
+
+    let artifact = ws.work.path().join("out-of-order.html");
+    fs::write(
+        &artifact,
+        "<!doctype html>\n<style>\n@media (max-width: 613px) {\n  .a { color: var(--ink) }\n}\n.b { padding: 7px }\n</style>",
+    )
+    .unwrap();
+
+    let mut command = ws.run(&["check", artifact.to_str().unwrap(), "--json"]);
+    let assert = command.assert().code(1);
+    let report = parse_json(&assert.get_output().stdout);
+    let violations = report["violations"].as_array().expect("violations");
+    let lines = violations
+        .iter()
+        .map(|violation| violation["line"].as_u64().expect("line"))
+        .collect::<Vec<_>>();
+    assert_eq!(lines, vec![3, 6], "{violations:?}");
+    assert_eq!(violations[0]["prop"], "@media");
+    assert_eq!(violations[1]["prop"], "padding");
+}
+
+#[test]
 fn check_missing_file_and_invalid_flag_use_the_exit_code_contract() {
     let ws = Workspace::new();
 

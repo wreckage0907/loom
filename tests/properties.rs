@@ -12,7 +12,7 @@ use loom::config::CheckMode;
 use loom::core::artifact::{
     artifact_id, page_title, parse_artifact_id, render_doc, validate_sidecar, Kind, Sidecar,
 };
-use loom::core::conformance::{check_artifact, check_artifact_strict, CheckOptions};
+use loom::core::conformance::{check_artifact, check_artifact_strict, order_by_line, CheckOptions};
 use loom::core::css_lexer::{lex_css, lex_html};
 use loom::core::fuzzy::rank;
 use loom::core::names::{check_artifact_name, check_slug, is_safe_segment};
@@ -218,6 +218,29 @@ proptest! {
         let first = serde_json::to_string(&check_artifact_strict(&artifact, &tokens)).unwrap();
         let second = serde_json::to_string(&check_artifact_strict(&artifact, &tokens)).unwrap();
         prop_assert_eq!(first, second);
+    }
+
+    #[test]
+    fn violations_are_reported_in_source_order(artifact in css_like(), tokens in css_like()) {
+        let report = check_artifact_strict(&artifact, &tokens);
+        for pair in report.violations.windows(2) {
+            prop_assert!(
+                pair[0].line <= pair[1].line,
+                "violation lines are not ascending: {:?}",
+                report.violations
+            );
+        }
+
+        let original = report.violations.clone();
+        let mut ordered = original.clone();
+        ordered.reverse();
+        order_by_line(&mut ordered);
+        for violation in &original {
+            let before = original.iter().filter(|other| *other == violation).count();
+            let after = ordered.iter().filter(|other| *other == violation).count();
+            prop_assert_eq!(before, after);
+        }
+        prop_assert!(ordered.windows(2).all(|pair| pair[0].line <= pair[1].line));
     }
 
     #[test]
