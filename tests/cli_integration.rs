@@ -302,6 +302,52 @@ fn check_reports_violations_in_source_order() {
 }
 
 #[test]
+fn check_gates_inline_script_style_writes() {
+    let ws = Workspace::new();
+    ws.init("demo");
+    ws.bind("demo");
+
+    let tokens = ws.system_dir("demo").join("tokens.css");
+    fs::write(&tokens, ":root{--ink:#0f172a;--space-1:5px}\n").unwrap();
+
+    let good = ws.work.path().join("good-script.html");
+    fs::write(
+        &good,
+        "<!doctype html><script>\
+         const el = document.body; \
+         el.style.color = 'var(--ink)'; \
+         el.style.padding = '5px'; \
+         el.style.position = 'fixed'; \
+         el.style.opacity = '0';\
+         </script><body>ok</body>",
+    )
+    .unwrap();
+    let mut command = ws.run(&["check", good.to_str().unwrap(), "--json"]);
+    let assert = command.assert().code(0);
+    let report = parse_json(&assert.get_output().stdout);
+    assert_eq!(report["ok"], Value::Bool(true));
+    assert!(report["violations"].as_array().unwrap().is_empty());
+
+    let bad = ws.work.path().join("bad-script.html");
+    fs::write(
+        &bad,
+        "<!doctype html><script>document.body.style.color = '#f00'</script><body>bad</body>",
+    )
+    .unwrap();
+    let mut command = ws.run(&["check", bad.to_str().unwrap(), "--json"]);
+    let assert = command.assert().code(1);
+    let report = parse_json(&assert.get_output().stdout);
+    assert_eq!(report["ok"], Value::Bool(false));
+    let violations = report["violations"].as_array().expect("violations");
+    let color = violations
+        .iter()
+        .find(|violation| violation["prop"] == "color")
+        .expect("script color violation");
+    assert_eq!(color["rule"], "off-system-color");
+    assert_eq!(color["value"], "#f00");
+}
+
+#[test]
 fn check_missing_file_and_invalid_flag_use_the_exit_code_contract() {
     let ws = Workspace::new();
 

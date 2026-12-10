@@ -80,6 +80,19 @@ const FRAGMENTS: &[&str] = &[
     "-->",
     "<script>",
     "</script>",
+    "<script>el.style.color = '#f00'</script>",
+    "<script>el.style.setProperty('--x', '#123456')</script>",
+    "<script>el.style.cssText = 'color:#f00;padding:13px'</script>",
+    "<script>el.setAttribute('style', 'margin:7px')</script>",
+    "<script>el.style.padding += \"13px\"",
+    "<script>// el.style.color = '#f00'",
+    "<script>/* el.style.padding = '13px' */",
+    "<script>const re = /el.style.color = '#f00'/;</script>",
+    "<script>const re = /don't/; el.style.color = '#f00';</script>",
+    "<script>el.style.color = '#f00' + x</script>",
+    "<script type=\"application/json\">el.style.color = '#f00'</script>",
+    "<script>el.style.color = /* n */ '#f00'</script>",
+    "<script>const s = `unterminated",
     "<p>",
     "gap",
     "red",
@@ -185,6 +198,11 @@ proptest! {
     #[test]
     fn html_lexer_is_total(input in css_like()) {
         let lexed = lex_html(&input);
+        let document_lines = input.bytes().filter(|byte| *byte == b'\n').count() + 1;
+        for decl in &lexed.declarations {
+            assert_span(&input, decl.byte_start, decl.byte_end)?;
+            prop_assert!(decl.line >= 1 && decl.line <= document_lines);
+        }
         for region in &lexed.css_regions {
             prop_assert!(region.byte_start <= input.len());
         }

@@ -9,6 +9,7 @@ All notable changes to loom. Format: [Keep a Changelog](https://keepachangelog.c
 - `scripts/verify.sh` runs format-check, clippy, hygiene and the test suite in one deterministic pass.
 - `tests/core_purity.rs` parses every `src/core` file and rejects impure imports and paths structurally, so multiline `use` groups, aliases and comments cannot fool the hygiene regex.
 - `loom check` gates the lengths in `@media` and `@container` conditions: a breakpoint that is not a token value is an `off-system-length` violation with `prop: "@media"` (strict mode only). A breakpoint passes when it matches any length token; a zero length is exempt. The fix hint lists the system's breakpoint scale (up to the 6 closest, ascending) and offers using one of them, adding a token, or declaring a gap, since `var()` cannot be used in a media or container condition, and asks for a token when the system has none (#9).
+- `loom check` gates colors and lengths written by inline `<script>` style assignments, `setProperty`, `cssText` and `setAttribute('style', …)` by turning each whole-value string literal into a declaration checked like CSS; unrelated strings, comments and regex literals that only mention `.style` are not flagged, while concatenations, runtime-built values and template literals remain untraced (#14).
 
 ### Changed
 - `docs/development.md` is now the full verification reference: the layers, the test map, determinism rules, CI jobs, optional deep checks, the core purity contract and troubleshooting.
@@ -21,6 +22,7 @@ All notable changes to loom. Format: [Keep a Changelog](https://keepachangelog.c
 - `loom check` fix hints for an off-scale breakpoint name the system's breakpoint scale (up to the 6 closest, ascending) instead of a single near value, which could read as "shrink the query". The hint also offers adding a breakpoint token or declaring a gap (#12).
 - `loom check` fix hints for off-system lengths name the nearest tokens the system defines, such as `var(--space-3) (12px)`, instead of a `--spacing-*` prefix the system may not have (#6).
 - A `{` inside a quoted string between top-level rules, such as `[data-x="a{b"]`, no longer makes the lexer skip the rest of the stylesheet, so later declarations and breakpoints are checked. An escaped quote (`\'`) or an unterminated one is treated the same way.
+- An unclosed `<script>` inside an HTML comment no longer hides every later script from `loom check`, and a write followed by a next-line `//` comment is still gated.
 - The generated style guide and artboard now gap-declare breakpoint lengths that appear only inside the inlined `tokens.css` (and artboard components), so they still pass strict `loom check` for systems whose token file carries `@media` queries.
 
 ### Removed

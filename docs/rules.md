@@ -51,16 +51,15 @@ rules:
 
 ## The gate: `loom check`
 
-`loom check <file> --json` parses `<style>` blocks, `style=""` attributes, and SVG `fill`/`stroke`, then checks every color and length against the system's pools:
+`loom check <file> --json` parses `<style>` blocks, `style=""` attributes, SVG `fill`/`stroke`, and inline `<script>` style writes, then checks every color and length against the system's pools:
 
 - prefix-agnostic value pools (any `--*` token counts, not just `--color-*`);
 - local custom-property definitions and `var()` fallbacks;
 - undefined `var(--missing)` references;
+- inline `<script>` style writes, turned into declarations: `<expr>.style.<camelProp> = '<value>'` (including `+=`), `<expr>.style.setProperty('<prop>', '<value>')`, `.style.cssText = '<css>'` and `setAttribute('style', '<css>')`. Only a plain single-line string literal that is the whole assigned value is checked; concatenation, runtime-built values, template literals, and styles set through other APIs such as `classList` or stylesheets are not. A value continued on the next line with an operator (a `'#f00'` followed by a newline and `+ x`, `.trim()` or `(fn)()`) is not traced either. Two further limits: telling a regex literal from division is a heuristic, so a style write after certain `)` or `}` forms may be missed, and inline event-handler attributes such as `onclick="this.style.color='#f00'"` are not scanned. A `.style` write is matched by shape, so a plain object's `obj.style.color = 'red'` is checked like a DOM write. Script bodies with a non-JavaScript `type` essence (JSON, templates, import maps) are data and are not scanned; MIME parameters are ignored, so `text/javascript;charset=utf-8` is still script. Script writes are declarations, so `--lenient` treats them like other declarations (literals checked, `var()` trusted) rather than skipping them as it does media conditions;
 - legend cross-check for `/* gap: ... */` values;
 - `px`, `rem` and `em` lengths inside `@media` and `@container` conditions, including range syntax (`400px <= width <= 700px`), against the union of the system's length pools; a zero length is exempt; `var()` cannot be used in a condition, so each breakpoint must be the literal value of a system length (an off-scale one is `off-system-length` with `prop: "@media"` or `"@container"`), with `em`/`rem` converted by `check.root_em_px`, and the fix lists the system's breakpoint scale (a `-` or `_` separated name part of `screen`, `breakpoint` or `bp`, as in `--screen-md` or `--bp-lg`; up to the 6 closest to the value, ascending) and offers using one of them, adding a breakpoint token, or declaring a gap, otherwise it asks for a token; `--lenient` skips it;
 - structural zeros and `COLOR_SKIP_PROPS` (`font-family`, `content`, animation names);
 - the merged YAML rules.
 
 A value passes if it traces to a token, is an alpha blend of a token color, or is gap-declared with a matching legend entry. `--lenient` preserves legacy behavior (zeros pass, local definitions trusted, no legend requirement). Exit `0` means clean.
-
-Out of scope: styles set by inline `<script>` (`el.style.color = "#f00"`, `setAttribute("style", …)`) are not scanned.
