@@ -736,7 +736,7 @@ fn style_block_re() -> &'static Regex {
 }
 
 fn script_block_re() -> &'static Regex {
-    static_regex!(r"(?is)<script\b([^>]*)>(.*?)</script\s*>")
+    static_regex!(r"(?is)<script\b([^>]*)>(.*?)(?:</script\s*>|$)")
 }
 
 fn script_src_re() -> &'static Regex {
@@ -759,8 +759,11 @@ fn is_javascript_script_type(attrs: &str) -> bool {
         .or_else(|| captures.get(3))
         .map(|found| found.as_str())
         .unwrap_or("");
+    // A MIME type may carry parameters (`text/javascript;charset=utf-8`); only
+    // the essence before the first `;` decides whether the body is script.
+    let essence = value.split(';').next().unwrap_or("").trim();
     matches!(
-        value.trim().to_ascii_lowercase().as_str(),
+        essence.to_ascii_lowercase().as_str(),
         "" | "module"
             | "text/javascript"
             | "application/javascript"
@@ -998,7 +1001,8 @@ fn js_assignment_end(text: &str, i: usize) -> Option<usize> {
 
 /// True when a script literal is the whole assigned value: only spaces,
 /// comments, a delimiter or a line break may follow it. A concatenation or
-/// method call is runtime-built and stays untraced.
+/// method call is runtime-built and stays untraced, including a value that
+/// continues on the next line with an operator.
 fn js_literal_is_whole_value(text: &str, end: usize) -> bool {
     let mut i = end;
     loop {
@@ -1021,7 +1025,43 @@ fn js_literal_is_whole_value(text: &str, end: usize) -> bool {
     if i >= text.len() {
         return true;
     }
-    matches!(text.as_bytes()[i], b';' | b')' | b'}' | b',' | b'\n')
+    match text.as_bytes()[i] {
+        b'\n' => !js_next_line_continues(text, i + 1),
+        b';' | b')' | b'}' | b',' => true,
+        _ => false,
+    }
+}
+
+/// True when the next line starts with a token that continues the value
+/// expression, such as a binary operator or a method call on the literal.
+fn js_next_line_continues(text: &str, mut i: usize) -> bool {
+    while i < text.len() {
+        match text.as_bytes()[i] {
+            b' ' | b'\t' | b'\r' => i += 1,
+            _ => break,
+        }
+    }
+    text[i..].chars().next().is_some_and(|ch| {
+        matches!(
+            ch,
+            '+' | '-'
+                | '*'
+                | '/'
+                | '%'
+                | '.'
+                | '?'
+                | ':'
+                | '('
+                | '['
+                | '<'
+                | '>'
+                | '='
+                | '!'
+                | '&'
+                | '|'
+                | '^'
+        )
+    })
 }
 
 /// The previous significant JavaScript token, used to tell a regex literal
@@ -1031,6 +1071,7 @@ enum JsPrevToken {
     Char(char),
     Word(String),
     Value,
+    Postfix,
 }
 
 fn js_expression_position(prev: &Option<JsPrevToken>) -> bool {
@@ -1063,6 +1104,7 @@ fn js_expression_position(prev: &Option<JsPrevToken>) -> bool {
                 | '^'
         ),
         Some(JsPrevToken::Value) => false,
+        Some(JsPrevToken::Postfix) => false,
     }
 }
 
@@ -1080,6 +1122,36 @@ fn camel_to_kebab(name: &str) -> String {
     out
 }
 
+/// Line bookkeeping for one inline `<script>` body. The document is scanned for
+/// line breaks once per body; each declaration then answers its absolute line
+/// with a binary search instead of rescanning the document.
+struct ScriptScan {
+    body_start: usize,
+    base_line: usize,
+    newlines: Vec<usize>,
+}
+
+impl ScriptScan {
+    fn new(html: &str, body: &str, body_start: usize) -> Self {
+        let newlines = body
+            .bytes()
+            .enumerate()
+            .filter(|(_, byte)| *byte == b'\n')
+            .map(|(offset, _)| offset)
+            .collect();
+        Self {
+            body_start,
+            base_line: line_of_byte(html, body_start),
+            newlines,
+        }
+    }
+
+    /// Absolute 1-based line of a body-relative byte offset.
+    fn line_at(&self, body_offset: usize) -> usize {
+        self.base_line + self.newlines.partition_point(|&nl| nl < body_offset)
+    }
+}
+
 /// Push a declaration written by a script. `value_start`/`value_end` are
 /// absolute byte offsets of the string literal content in the HTML document.
 fn push_script_decl(
@@ -1088,12 +1160,12 @@ fn push_script_decl(
     value: &str,
     value_start: usize,
     value_end: usize,
-    html: &str,
+    scan: &ScriptScan,
 ) {
     out.declarations.push(CssDeclaration {
         prop: prop.to_string(),
         value: value.to_string(),
-        line: line_of_byte(html, value_start),
+        line: scan.line_at(value_start - scan.body_start),
         byte_start: value_start,
         byte_end: value_end,
         leading_comment: None,
@@ -1106,8 +1178,8 @@ fn push_script_decl(
 /// Parse a CSS declaration body written as a script literal (`cssText`,
 /// `setAttribute('style', …)`). `base_byte` is where the literal content
 /// starts in the HTML document.
-fn emit_script_css(body: &str, base_byte: usize, html: &str, out: &mut LexedStyles) {
-    let base_line = line_of_byte(html, base_byte);
+fn emit_script_css(body: &str, base_byte: usize, scan: &ScriptScan, out: &mut LexedStyles) {
+    let base_line = scan.line_at(base_byte - scan.body_start);
     for mut decl in lex_declaration_body(body).declarations {
         decl.context = StyleContext::Script;
         decl.leading_comment = None;
@@ -1118,13 +1190,7 @@ fn emit_script_css(body: &str, base_byte: usize, html: &str, out: &mut LexedStyl
 }
 
 /// `<expr>.style.cssText = '<css>'` / `+=`.
-fn scan_css_text(
-    body: &str,
-    after: usize,
-    body_start: usize,
-    html: &str,
-    out: &mut LexedStyles,
-) -> usize {
+fn scan_css_text(body: &str, after: usize, scan: &ScriptScan, out: &mut LexedStyles) -> usize {
     let op = skip_js_trivia(body, after);
     let Some(assign_end) = js_assignment_end(body, op) else {
         return op;
@@ -1138,21 +1204,15 @@ fn scan_css_text(
     }
     emit_script_css(
         &body[literal.content_start..literal.content_end],
-        body_start + literal.content_start,
-        html,
+        scan.body_start + literal.content_start,
+        scan,
         out,
     );
     literal.end
 }
 
 /// `<expr>.style.setProperty('<prop>', '<value>'[, '<priority>'])`.
-fn scan_set_property(
-    body: &str,
-    after: usize,
-    body_start: usize,
-    html: &str,
-    out: &mut LexedStyles,
-) -> usize {
+fn scan_set_property(body: &str, after: usize, scan: &ScriptScan, out: &mut LexedStyles) -> usize {
     let open = skip_js_trivia(body, after);
     if body.as_bytes().get(open) != Some(&b'(') {
         return open;
@@ -1178,9 +1238,9 @@ fn scan_set_property(
         out,
         prop_text,
         value_text,
-        body_start + value.content_start,
-        body_start + value.content_end,
-        html,
+        scan.body_start + value.content_start,
+        scan.body_start + value.content_end,
+        scan,
     );
     value.end
 }
@@ -1189,8 +1249,7 @@ fn scan_set_property(
 fn scan_style_property(
     body: &str,
     after: usize,
-    body_start: usize,
-    html: &str,
+    scan: &ScriptScan,
     out: &mut LexedStyles,
 ) -> Option<usize> {
     if body.as_bytes().get(after) != Some(&b'.') {
@@ -1215,9 +1274,9 @@ fn scan_style_property(
         out,
         &prop,
         &body[literal.content_start..literal.content_end],
-        body_start + literal.content_start,
-        body_start + literal.content_end,
-        html,
+        scan.body_start + literal.content_start,
+        scan.body_start + literal.content_end,
+        scan,
     );
     Some(literal.end)
 }
@@ -1227,29 +1286,27 @@ fn scan_style_property(
 fn scan_style_member(
     body: &str,
     dot: usize,
-    body_start: usize,
-    html: &str,
+    scan: &ScriptScan,
     out: &mut LexedStyles,
 ) -> Option<usize> {
-    let after = dot + ".style".len();
+    let after = skip_js_trivia(body, dot + ".style".len());
     let rest = &body[after..];
     if rest.starts_with(".setProperty") {
         let open = after + ".setProperty".len();
-        return Some(scan_set_property(body, open, body_start, html, out));
+        return Some(scan_set_property(body, open, scan, out));
     }
     if rest.starts_with(".cssText") {
         let op = after + ".cssText".len();
-        return Some(scan_css_text(body, op, body_start, html, out));
+        return Some(scan_css_text(body, op, scan, out));
     }
-    scan_style_property(body, after, body_start, html, out)
+    scan_style_property(body, after, scan, out)
 }
 
 /// `<expr>.setAttribute('style', '<css>')`.
 fn scan_set_attribute(
     body: &str,
     dot: usize,
-    body_start: usize,
-    html: &str,
+    scan: &ScriptScan,
     out: &mut LexedStyles,
 ) -> Option<usize> {
     let open = dot + ".setAttribute".len();
@@ -1275,8 +1332,8 @@ fn scan_set_attribute(
     }
     emit_script_css(
         &body[value.content_start..value.content_end],
-        body_start + value.content_start,
-        html,
+        scan.body_start + value.content_start,
+        scan,
         out,
     );
     Some(value.end)
@@ -1285,7 +1342,7 @@ fn scan_set_attribute(
 /// Scan one inline `<script>` body for style writes, skipping JavaScript
 /// comments, regex literals and unrelated string / template literals so text
 /// that merely mentions `.style` cannot produce a declaration.
-fn scan_script_styles(body: &str, body_start: usize, html: &str, out: &mut LexedStyles) {
+fn scan_script_styles(body: &str, scan: &ScriptScan, out: &mut LexedStyles) {
     let mut i = 0usize;
     let mut prev: Option<JsPrevToken> = None;
     while i < body.len() {
@@ -1327,7 +1384,7 @@ fn scan_script_styles(body: &str, body_start: usize, html: &str, out: &mut Lexed
             _ => {}
         }
         if rest.starts_with(".style") {
-            i = match scan_style_member(body, i, body_start, html, out) {
+            i = match scan_style_member(body, i, scan, out) {
                 Some(end) => {
                     prev = Some(JsPrevToken::Value);
                     end
@@ -1340,7 +1397,7 @@ fn scan_script_styles(body: &str, body_start: usize, html: &str, out: &mut Lexed
             continue;
         }
         if rest.starts_with(".setAttribute") {
-            i = match scan_set_attribute(body, i, body_start, html, out) {
+            i = match scan_set_attribute(body, i, scan, out) {
                 Some(end) => {
                     prev = Some(JsPrevToken::Value);
                     end
@@ -1359,7 +1416,13 @@ fn scan_script_styles(body: &str, body_start: usize, html: &str, out: &mut Lexed
             continue;
         }
         if !ch.is_whitespace() {
-            prev = Some(JsPrevToken::Char(ch));
+            // `x++ / 2` is division: a doubled sign leaves a value behind, so
+            // the slash that follows can never start a regex literal.
+            prev = if matches!(ch, '+' | '-') && prev.as_ref() == Some(&JsPrevToken::Char(ch)) {
+                Some(JsPrevToken::Postfix)
+            } else {
+                Some(JsPrevToken::Char(ch))
+            };
         }
         i += ch.len_utf8();
     }
@@ -1487,7 +1550,9 @@ pub fn lex_html(html: &str) -> LexedStyles {
         let Some(body) = captures.get(2) else {
             continue;
         };
-        scan_script_styles(body.as_str(), body.start(), html, &mut out);
+        let body_text = body.as_str();
+        let scan = ScriptScan::new(html, body_text, body.start());
+        scan_script_styles(body_text, &scan, &mut out);
     }
 
     out.legend_text = legend_text(html);
@@ -2124,6 +2189,36 @@ mod tests {
     }
 
     #[test]
+    fn unclosed_script_at_eof_is_scanned() {
+        let html = "<!doctype html>\n<p>before</p>\n<script>el.style.color = '#f00'";
+        let lexed = lex_html(html);
+        assert_eq!(
+            html_props(&lexed),
+            vec![("color".to_string(), "#f00".to_string())]
+        );
+        let decl = &lexed.declarations[0];
+        assert_eq!(decl.line, 3);
+        assert_eq!(&html[decl.byte_start..decl.byte_end], "#f00");
+        let visible = legend_text(html);
+        assert!(visible.contains("before"), "{visible:?}");
+        assert!(!visible.contains("el.style"), "{visible:?}");
+    }
+
+    #[test]
+    fn closed_script_followed_by_markup_is_unchanged() {
+        let html = "<script>el.style.color = '#f00'</script>\n<p>after</p>";
+        let lexed = lex_html(html);
+        assert_eq!(
+            html_props(&lexed),
+            vec![("color".to_string(), "#f00".to_string())]
+        );
+        assert_eq!(lexed.declarations[0].line, 1);
+        let visible = legend_text(html);
+        assert!(visible.contains("after"), "{visible:?}");
+        assert!(!visible.contains("el.style"), "{visible:?}");
+    }
+
+    #[test]
     fn script_template_literals_are_ignored() {
         let html = "<script>el.style.color = `#f00`; el.style.padding = `${size}px`; el.style.margin = `${'7'}px`</script>";
         let lexed = lex_html(html);
@@ -2146,6 +2241,59 @@ mod tests {
             html_props(&lexed),
             vec![("color".to_string(), "#f00".to_string())]
         );
+    }
+
+    #[test]
+    fn script_write_lines_follow_a_multi_line_body() {
+        let html = "<!doctype html>\n<div></div>\n<script>\nconst el = document.querySelector('#x');\n\n\nel.style.color = '#f00';\n\nel.style.padding = '13px';\nel.style.cssText =\n  'margin:7px; border-color:#123456';\n</script>\n";
+        let lexed = lex_html(html);
+        assert_eq!(
+            html_props(&lexed),
+            vec![
+                ("color".to_string(), "#f00".to_string()),
+                ("padding".to_string(), "13px".to_string()),
+                ("margin".to_string(), "7px".to_string()),
+                ("border-color".to_string(), "#123456".to_string()),
+            ]
+        );
+        let lines: Vec<usize> = lexed.declarations.iter().map(|decl| decl.line).collect();
+        assert_eq!(lines, vec![7, 9, 11, 11]);
+        for decl in &lexed.declarations {
+            assert_eq!(
+                &html[decl.byte_start..decl.byte_end],
+                match decl.prop.as_str() {
+                    "color" => "#f00",
+                    "padding" => "13px",
+                    "margin" => "margin:7px",
+                    other => {
+                        assert_eq!(other, "border-color");
+                        "border-color:#123456"
+                    }
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn script_postfix_increment_before_division_does_not_hide_writes() {
+        for (body, prop) in [
+            (
+                "let i = 0; i++ / 2; el.style.color = '#f00';",
+                ("color", "#f00"),
+            ),
+            (
+                "let i = 0; i-- / 2; el.style.padding = '13px'; // done",
+                ("padding", "13px"),
+            ),
+        ] {
+            let html = format!("<script>{body}</script>");
+            let lexed = lex_html(&html);
+            assert_eq!(
+                html_props(&lexed),
+                vec![(prop.0.to_string(), prop.1.to_string())],
+                "{body}"
+            );
+        }
     }
 
     #[test]
@@ -2204,6 +2352,26 @@ mod tests {
     }
 
     #[test]
+    fn script_newline_continued_values_are_not_declarations() {
+        for expression in ["'#f00'\n+ x", "'#f00'\n.trim()", "'#f00'\n(function(){})()"] {
+            let html = format!("<script>el.style.color = {expression};</script>");
+            let lexed = lex_html(&html);
+            assert!(
+                lexed.declarations.is_empty(),
+                "{expression} is continued on the next line: {:?}",
+                html_props(&lexed)
+            );
+        }
+
+        let html = "<script>el.style.color = '#f00'\n;</script>";
+        let lexed = lex_html(html);
+        assert_eq!(
+            html_props(&lexed),
+            vec![("color".to_string(), "#f00".to_string())]
+        );
+    }
+
+    #[test]
     fn script_whole_literal_values_are_declarations() {
         let cases = [
             "<script>el.style.color = '#f00';</script>",
@@ -2229,6 +2397,50 @@ mod tests {
     }
 
     #[test]
+    fn script_type_mime_parameters_are_stripped() {
+        for kind in [
+            "text/javascript;charset=utf-8",
+            "text/javascript; charset=utf-8",
+            "application/javascript;",
+            "TEXT/JAVASCRIPT;CHARSET=UTF-8",
+        ] {
+            let html = format!(r#"<script type="{kind}">el.style.color = '#f00'</script>"#);
+            let lexed = lex_html(&html);
+            assert_eq!(
+                html_props(&lexed),
+                vec![("color".to_string(), "#f00".to_string())],
+                "{kind} is a JavaScript MIME essence"
+            );
+        }
+    }
+
+    #[test]
+    fn script_trivia_between_style_and_member_is_allowed() {
+        for body in ["el.style /*x*/ .color = '#f00'", "el.style .color = '#f00'"] {
+            let html = format!("<script>{body};</script>");
+            let lexed = lex_html(&html);
+            assert_eq!(
+                html_props(&lexed),
+                vec![("color".to_string(), "#f00".to_string())],
+                "{body}"
+            );
+        }
+
+        for body in [
+            "el.stylesheet.color = '#f00'",
+            "el.styleSheet.color = '#f00'",
+        ] {
+            let html = format!("<script>{body};</script>");
+            let lexed = lex_html(&html);
+            assert!(
+                lexed.declarations.is_empty(),
+                "{body} is not a style write: {:?}",
+                html_props(&lexed)
+            );
+        }
+    }
+
+    #[test]
     fn non_javascript_script_types_are_ignored() {
         for kind in [
             "application/json",
@@ -2236,6 +2448,8 @@ mod tests {
             "application/ld+json",
             "importmap",
             "text/x-handlebars",
+            "application/json;charset=utf-8",
+            "text/template;charset=x",
         ] {
             let html = format!(r#"<script type="{kind}">el.style.color = '#f00'</script>"#);
             let lexed = lex_html(&html);

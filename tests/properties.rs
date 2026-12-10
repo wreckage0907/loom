@@ -198,9 +198,10 @@ proptest! {
     #[test]
     fn html_lexer_is_total(input in css_like()) {
         let lexed = lex_html(&input);
+        let document_lines = input.bytes().filter(|byte| *byte == b'\n').count() + 1;
         for decl in &lexed.declarations {
             assert_span(&input, decl.byte_start, decl.byte_end)?;
-            prop_assert!(decl.line >= 1);
+            prop_assert!(decl.line >= 1 && decl.line <= document_lines);
         }
         for region in &lexed.css_regions {
             prop_assert!(region.byte_start <= input.len());
