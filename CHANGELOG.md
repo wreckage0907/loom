@@ -22,6 +22,7 @@ All notable changes to loom. Format: [Keep a Changelog](https://keepachangelog.c
 - `loom check` fix hints for an off-scale breakpoint name the system's breakpoint scale (up to the 6 closest, ascending) instead of a single near value, which could read as "shrink the query". The hint also offers adding a breakpoint token or declaring a gap (#12).
 - `loom check` fix hints for off-system lengths name the nearest tokens the system defines, such as `var(--space-3) (12px)`, instead of a `--spacing-*` prefix the system may not have (#6).
 - A `{` inside a quoted string between top-level rules, such as `[data-x="a{b"]`, no longer makes the lexer skip the rest of the stylesheet, so later declarations and breakpoints are checked. An escaped quote (`\'`) or an unterminated one is treated the same way.
+- An unclosed `<script>` inside an HTML comment no longer hides every later script from `loom check`, and a write followed by a next-line `//` comment is still gated.
 - The generated style guide and artboard now gap-declare breakpoint lengths that appear only inside the inlined `tokens.css` (and artboard components), so they still pass strict `loom check` for systems whose token file carries `@media` queries.
 
 ### Removed

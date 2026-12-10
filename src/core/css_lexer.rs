@@ -796,6 +796,33 @@ fn line_of_byte(text: &str, byte: usize) -> usize {
         + 1
 }
 
+/// Replace every character inside `ranges` with a space (newlines kept), so
+/// byte offsets and line numbers are preserved while the ranges' text can no
+/// longer match anything.
+fn blank_comment_ranges(text: &str, ranges: &[(usize, usize)]) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut cursor = 0usize;
+    for &(start, end) in ranges {
+        let start = start.max(cursor);
+        let end = end.max(start).min(text.len());
+        if start > cursor {
+            out.push_str(&text[cursor..start]);
+        }
+        for ch in text[start..end].chars() {
+            if ch == '\n' {
+                out.push('\n');
+            } else {
+                for _ in 0..ch.len_utf8() {
+                    out.push(' ');
+                }
+            }
+        }
+        cursor = end;
+    }
+    out.push_str(&text[cursor..]);
+    out
+}
+
 fn inside_ranges(pos: usize, ranges: &[(usize, usize)]) -> bool {
     ranges
         .iter()
@@ -1035,11 +1062,22 @@ fn js_literal_is_whole_value(text: &str, end: usize) -> bool {
 /// True when the next line starts with a token that continues the value
 /// expression, such as a binary operator or a method call on the literal.
 fn js_next_line_continues(text: &str, mut i: usize) -> bool {
-    while i < text.len() {
-        match text.as_bytes()[i] {
-            b' ' | b'\t' | b'\r' => i += 1,
-            _ => break,
+    loop {
+        while i < text.len() {
+            match text.as_bytes()[i] {
+                b' ' | b'\t' | b'\r' => i += 1,
+                _ => break,
+            }
         }
+        if text[i..].starts_with("//") {
+            i = skip_js_line_comment(text, i);
+            continue;
+        }
+        if text[i..].starts_with("/*") {
+            i = skip_js_block_comment(text, i);
+            continue;
+        }
+        break;
     }
     text[i..].chars().next().is_some_and(|ch| {
         matches!(
@@ -1527,8 +1565,12 @@ pub fn lex_html(html: &str) -> LexedStyles {
     }
 
     // 4. Inline `<script>` style writes. A `src=` script loads external code,
-    // and a script inside a comment or `<style>` block never runs.
-    for captures in script_block_re().captures_iter(html) {
+    // and a script inside a comment or `<style>` block never runs. Comments are
+    // blanked (offsets preserved) before matching, so an unclosed `<script>`
+    // inside a comment cannot swallow every later script; discarding its
+    // match afterwards would hide them all.
+    let script_text = blank_comment_ranges(html, &comment_ranges);
+    for captures in script_block_re().captures_iter(&script_text) {
         let Some(whole) = captures.get(0) else {
             continue;
         };
@@ -2185,6 +2227,34 @@ mod tests {
         assert_eq!(
             html_props(&lexed),
             vec![("color".to_string(), "#123456".to_string())]
+        );
+    }
+
+    #[test]
+    fn script_after_unclosed_script_in_html_comment_is_scanned() {
+        let html = "<!-- <script> analytics -->\n<script>el.style.color = '#f00'</script>";
+        let lexed = lex_html(html);
+        assert_eq!(
+            html_props(&lexed),
+            vec![("color".to_string(), "#f00".to_string())]
+        );
+        assert_eq!(lexed.declarations[0].line, 2);
+    }
+
+    #[test]
+    fn script_write_before_next_line_comment_is_a_declaration() {
+        let html = "<script>el.style.color = '#f00'\n// note\n</script>";
+        let lexed = lex_html(html);
+        assert_eq!(
+            html_props(&lexed),
+            vec![("color".to_string(), "#f00".to_string())]
+        );
+
+        let html = "<script>el.style.color = '#f00'\n/* note */\n</script>";
+        let lexed = lex_html(html);
+        assert_eq!(
+            html_props(&lexed),
+            vec![("color".to_string(), "#f00".to_string())]
         );
     }
 

@@ -27,7 +27,7 @@ cargo kani                                     # bounded proofs; CI runs this, l
 | Feedback | One-pass script, hooks, CI matrix, `--locked`, isolated `LOOM_HOME`, fixed seeds | `scripts/`, `.github/workflows/` | `scripts/verify.sh` |
 | Judgment | Contracts and conventions no tool can decide | `AGENTS.md`, `skills/`, PR template | review |
 
-The test suite is 320 tests and takes about two seconds warm. Keep it that way: a slow suite stops being a feedback loop.
+The test suite is 322 tests and takes about two seconds warm. Keep it that way: a slow suite stops being a feedback loop.
 
 ## Test map
 
