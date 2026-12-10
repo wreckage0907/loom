@@ -125,6 +125,15 @@ impl LengthKind {
     }
 }
 
+/// Where a checked length appeared, which selects the repair hint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LengthSite {
+    /// A declaration value, where `var()` is a valid replacement.
+    Declaration,
+    /// An `@media` / `@container` condition, where `var()` is not allowed.
+    Condition,
+}
+
 /// Pixels rounded to two decimals, stored as integer hundredths so the pool
 /// can live in a `HashSet`.
 type PxKey = i64;
@@ -274,6 +283,27 @@ impl TokenPools {
             .iter()
             .filter(|t| kind == LengthKind::Any || t.kind == kind || t.kind == LengthKind::Any)
             .filter(|t| !self.redefined.contains(&t.name))
+            .filter(|t| seen.insert(t.key))
+            .map(|t| (t.name.as_str(), t.key))
+            .collect();
+        candidates.sort_by_key(|(_, k)| ((k - key).abs(), *k));
+        candidates.truncate(2);
+        candidates
+    }
+
+    /// Up to two breakpoint tokens whose value is closest to `key`, as
+    /// `(name, key)`. A breakpoint token is a single-literal-length custom
+    /// property whose name has a `screen`, `screens`, `breakpoint`,
+    /// `breakpoints` or `bp` segment when split on `-` / `_`. Redefined
+    /// tokens are skipped, a value appears once under the first name, and
+    /// ties go to the smaller value.
+    fn nearest_breakpoint_tokens(&self, key: PxKey) -> Vec<(&str, PxKey)> {
+        let mut seen = HashSet::new();
+        let mut candidates: Vec<(&str, PxKey)> = self
+            .length_tokens
+            .iter()
+            .filter(|t| !self.redefined.contains(&t.name))
+            .filter(|t| is_breakpoint_name(&t.name))
             .filter(|t| seen.insert(t.key))
             .map(|t| (t.name.as_str(), t.key))
             .collect();
@@ -608,7 +638,33 @@ pub fn check_artifact(html_or_css: &str, tokens_css: &str, opts: &CheckOptions) 
         if let Some(kind) = decl_length_kind(&decl.prop) {
             for (token, px) in extract_lengths(&value, opts.root_em_px) {
                 stats.lengths_checked += 1;
-                checker.check_length(decl, &token, px, kind);
+                checker.check_length(
+                    decl.line,
+                    &decl.prop,
+                    &token,
+                    px,
+                    kind,
+                    LengthSite::Declaration,
+                );
+            }
+        }
+    }
+
+    // Media and container conditions cannot use `var()`, so a breakpoint is
+    // written as a literal and must trace back to a system length. Lenient
+    // mode preserves v0.1 and skips this gate entirely.
+    if opts.mode != CheckMode::Lenient {
+        for condition in &lexed.conditions {
+            for (token, px) in extract_lengths(&condition.condition, opts.root_em_px) {
+                stats.lengths_checked += 1;
+                checker.check_length(
+                    condition.line,
+                    condition.at_rule.as_str(),
+                    &token,
+                    px,
+                    LengthKind::Any,
+                    LengthSite::Condition,
+                );
             }
         }
     }
@@ -704,8 +760,22 @@ impl Checker<'_> {
         });
     }
 
-    fn check_length(&mut self, decl: &CssDeclaration, token: &str, px: f64, kind: LengthKind) {
+    fn check_length(
+        &mut self,
+        line: usize,
+        prop: &str,
+        token: &str,
+        px: f64,
+        kind: LengthKind,
+        site: LengthSite,
+    ) {
         let key = px_key(px);
+
+        // A zero length is structural rather than a design value:
+        // `@media (min-width: 0px)` always passes, in both modes.
+        if site == LengthSite::Condition && key == 0 {
+            return;
+        }
 
         if self.pools.length_pool(kind).contains(&key) {
             return;
@@ -716,13 +786,13 @@ impl Checker<'_> {
             return;
         }
 
-        let where_text = format!("line {}, {} — {}", decl.line, decl.prop, token);
+        let where_text = format!("line {}, {} — {}", line, prop, token);
         if self.gap_lengths.contains_key(&key) {
             if self.legend_required && !self.legend_lengths.contains(&key) {
                 self.violations.push(Violation {
                     rule: "gap-not-in-legend".to_string(),
-                    line: decl.line,
-                    prop: decl.prop.clone(),
+                    line,
+                    prop: prop.to_string(),
                     value: format_px(px),
                     message: format!(
                         "GAP NOT IN LEGEND  length {} ({}, {}) — declared as a gap but not listed in the legend",
@@ -738,10 +808,17 @@ impl Checker<'_> {
             return;
         }
 
+        let fix = match site {
+            LengthSite::Declaration => length_fix(&self.pools.nearest_tokens(kind, key)),
+            LengthSite::Condition => {
+                condition_length_fix(&self.pools.nearest_breakpoint_tokens(key))
+            }
+        };
+
         self.violations.push(Violation {
             rule: "off-system-length".to_string(),
-            line: decl.line,
-            prop: decl.prop.clone(),
+            line,
+            prop: prop.to_string(),
             value: format_px(px),
             message: format!(
                 "OFF-SYSTEM length {} ({}, pool: {})",
@@ -749,7 +826,7 @@ impl Checker<'_> {
                 where_text,
                 kind.pool_name()
             ),
-            fix: length_fix(&self.pools.nearest_tokens(kind, key)),
+            fix,
         });
     }
 }
@@ -765,6 +842,31 @@ fn length_fix(nearest: &[(&str, PxKey)]) -> String {
         .collect::<Vec<_>>()
         .join(" or ");
     format!("Use {named} from tokens.css, {tail}")
+}
+
+fn condition_length_fix(nearest: &[(&str, PxKey)]) -> String {
+    let tail = "since a CSS variable cannot be used in a media or container condition, or declare a gap with a matching legend entry.";
+    if nearest.is_empty() {
+        return format!("Add a breakpoint token such as --screen-md to tokens.css and write its literal value, {tail}");
+    }
+    let named = nearest
+        .iter()
+        .map(|(name, key)| format!("{} ({name})", format_px(px_from_key(*key))))
+        .collect::<Vec<_>>()
+        .join(" or ");
+    format!("Write the literal value of a breakpoint token, such as {named}, {tail}")
+}
+
+/// Whether a custom-property name reads as a breakpoint, such as
+/// `--screen-md`, `--breakpoints-lg` or `--bp-2`.
+fn is_breakpoint_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.split(['-', '_']).any(|segment| {
+        matches!(
+            segment,
+            "screen" | "screens" | "breakpoint" | "breakpoints" | "bp"
+        )
+    })
 }
 
 fn fmt_color(color: Rgba) -> String {
@@ -823,6 +925,7 @@ fn lex_input(input: &str) -> LexedStyles {
     LexedStyles {
         declarations: lexed.declarations,
         standalone_comments: lexed.standalone_comments,
+        conditions: lexed.conditions,
         legend_text: String::new(),
         css_regions: vec![CssRegion {
             text: input.to_string(),
@@ -1959,5 +2062,186 @@ mod tests {
         let tokens = ":root { --color-text: #35333a; --space-2: 8px; }";
         let report = check_artifact_strict(css, tokens);
         assert!(report.ok, "{:?}", report.violations);
+    }
+
+    const SCREEN_TOKENS: &str = ":root{--ink:#35333a;--screen-sm:640px;--screen-md:768px}";
+
+    #[test]
+    fn media_condition_on_scale_passes() {
+        let html = "<style>\n@media (min-width: 768px) {\n  .a { color: var(--ink) }\n}\n</style>";
+        let report = check_artifact_strict(html, SCREEN_TOKENS);
+        assert!(report.ok, "{:?}", report.violations);
+        assert_eq!(report.stats.lengths_checked, 1);
+    }
+
+    #[test]
+    fn off_scale_media_condition_fails_with_a_literal_fix() {
+        let html = "<style>\n@media (max-width: 613px) {\n  .a { color: var(--ink) }\n}\n</style>";
+        let report = check_artifact_strict(html, SCREEN_TOKENS);
+        assert_eq!(report.violations.len(), 1, "{:?}", report.violations);
+        let violation = &report.violations[0];
+        assert_eq!(violation.rule, "off-system-length");
+        assert_eq!(violation.prop, "@media");
+        assert_eq!(violation.value, "613px");
+        assert_eq!(violation.line, 2);
+        assert!(
+            violation.message.contains("line 2, @media — 613px"),
+            "{}",
+            violation.message
+        );
+        assert!(
+            violation.fix.contains("768px (--screen-md)"),
+            "{}",
+            violation.fix
+        );
+        assert!(
+            violation.fix.contains("640px (--screen-sm)"),
+            "{}",
+            violation.fix
+        );
+        assert!(!violation.fix.contains("var("), "{}", violation.fix);
+        assert!(
+            violation
+                .fix
+                .contains("cannot be used in a media or container condition"),
+            "{}",
+            violation.fix
+        );
+    }
+
+    #[test]
+    fn condition_fix_ignores_non_breakpoint_tokens() {
+        let tokens = ":root{--ink:#35333a;--radius-pill:999px;--space-6:32px;\
+                      --type-display:230px}";
+        let html = "<style>@media (max-width: 613px) { .a { color: var(--ink) } }</style>";
+        let report = check_artifact_strict(html, tokens);
+        assert_eq!(report.violations.len(), 1, "{:?}", report.violations);
+        let fix = &report.violations[0].fix;
+        assert!(fix.contains("Add a breakpoint token"), "{fix}");
+        assert!(!fix.contains("radius"), "{fix}");
+        assert!(!fix.contains("space"), "{fix}");
+        assert!(!fix.contains("type"), "{fix}");
+        assert!(!fix.contains("var("), "{fix}");
+    }
+
+    #[test]
+    fn condition_fix_names_only_breakpoint_tokens() {
+        let tokens = ":root{--ink:#35333a;--max-width-xl:576px;--screen-sm:640px}";
+        let html = "<style>@media (max-width: 613px) { .a { color: var(--ink) } }</style>";
+        let report = check_artifact_strict(html, tokens);
+        assert_eq!(report.violations.len(), 1, "{:?}", report.violations);
+        let fix = &report.violations[0].fix;
+        assert!(fix.contains("--screen-sm"), "{fix}");
+        assert!(!fix.contains("--max-width-xl"), "{fix}");
+        assert!(!fix.contains("var("), "{fix}");
+    }
+
+    #[test]
+    fn media_condition_zero_length_passes_and_is_counted() {
+        let tokens = ":root{--ink:#35333a;--screen-sm:640px}";
+        let html = "<style>@media (min-width: 0px) { .a { color: var(--ink) } }</style>";
+        let report = check_artifact_strict(html, tokens);
+        assert!(report.ok, "{:?}", report.violations);
+        assert_eq!(report.stats.lengths_checked, 1);
+    }
+
+    #[test]
+    fn container_condition_converts_em_with_root_em_px() {
+        let tokens = ":root{--ink:#35333a;--screen-md:480px}";
+        let html = "<style>@container (min-width: 30em) { .a { color: var(--ink) } }</style>";
+        let report = check_artifact_strict(html, tokens);
+        assert!(report.ok, "{:?}", report.violations);
+
+        let report = check_artifact(
+            html,
+            tokens,
+            &CheckOptions {
+                root_em_px: 10.0,
+                ..CheckOptions::default()
+            },
+        );
+        assert_eq!(report.violations.len(), 1, "{:?}", report.violations);
+        assert_eq!(report.violations[0].prop, "@container");
+        assert_eq!(report.violations[0].value, "300px");
+    }
+
+    #[test]
+    fn media_condition_range_syntax_checks_every_length() {
+        let tokens = ":root{--ink:#35333a;--screen-sm:400px;--screen-md:700px}";
+        let html = "<style>@media (400px <= width <= 700px) { .a { color: var(--ink) } }</style>";
+        let report = check_artifact_strict(html, tokens);
+        assert!(report.ok, "{:?}", report.violations);
+        assert_eq!(report.stats.lengths_checked, 2);
+
+        let partial = ":root{--ink:#35333a;--screen-sm:400px}";
+        let report = check_artifact_strict(html, partial);
+        assert_eq!(report.violations.len(), 1, "{:?}", report.violations);
+        assert_eq!(report.violations[0].value, "700px");
+    }
+
+    #[test]
+    fn media_condition_ignores_non_length_units() {
+        let html = "<style>@media (min-width: 50%) and (max-width: 40vw) \
+                    and (min-resolution: 2dppx) and (aspect-ratio: 16/9) \
+                    { .a { color: var(--ink) } }</style>";
+        let report = check_artifact_strict(html, SCREEN_TOKENS);
+        assert!(report.ok, "{:?}", report.violations);
+        assert_eq!(report.stats.lengths_checked, 0);
+    }
+
+    #[test]
+    fn gap_declared_breakpoint_passes_and_is_reported() {
+        let html = "<style>\n/* gap: 613px mobile layout */\n\
+                    @media (max-width: 613px) {\n  .a { color: var(--ink) }\n}\n\
+                    </style>\n<body>Breakpoints: 613px</body>";
+        let report = check_artifact_strict(html, SCREEN_TOKENS);
+        assert!(report.ok, "{:?}", report.violations);
+        assert_eq!(report.gaps_used.lengths, vec!["613px".to_string()]);
+
+        let no_legend = "<style>\n/* gap: 613px mobile layout */\n\
+                         @media (max-width: 613px) {\n  .a { color: var(--ink) }\n}\n\
+                         </style>\n<body>Breakpoints</body>";
+        let report = check_artifact_strict(no_legend, SCREEN_TOKENS);
+        assert_eq!(report.violations.len(), 1, "{:?}", report.violations);
+        assert_eq!(report.violations[0].rule, "gap-not-in-legend");
+        assert_eq!(report.violations[0].prop, "@media");
+    }
+
+    #[test]
+    fn lenient_mode_skips_media_condition_gate() {
+        let html = "<style>\n@media (max-width: 613px) {\n  .a { color: var(--ink) }\n}\n</style>";
+        let report = check_artifact(
+            html,
+            SCREEN_TOKENS,
+            &CheckOptions {
+                mode: CheckMode::Lenient,
+                ..CheckOptions::default()
+            },
+        );
+        assert!(report.ok, "{:?}", report.violations);
+        assert_eq!(report.stats.lengths_checked, 0);
+        assert!(report
+            .violations
+            .iter()
+            .all(|violation| violation.prop != "@media"));
+    }
+
+    #[test]
+    fn nested_conditions_inside_supports_are_gated() {
+        let html = "<style>\n@supports (display: grid) {\n  @media (max-width: 613px) {\n\
+                    .a { display: grid; color: var(--ink) }\n  }\n}\n</style>";
+        let report = check_artifact_strict(html, SCREEN_TOKENS);
+        assert_eq!(report.violations.len(), 1, "{:?}", report.violations);
+        assert_eq!(report.violations[0].prop, "@media");
+        assert_eq!(report.violations[0].line, 3);
+    }
+
+    #[test]
+    fn plain_css_media_condition_is_gated_through_fallback() {
+        let css = "@media (max-width: 613px) {\n  .a { color: var(--ink) }\n}";
+        let report = check_artifact_strict(css, SCREEN_TOKENS);
+        assert_eq!(report.violations.len(), 1, "{:?}", report.violations);
+        assert_eq!(report.violations[0].prop, "@media");
+        assert_eq!(report.violations[0].line, 1);
     }
 }

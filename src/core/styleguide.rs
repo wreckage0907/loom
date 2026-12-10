@@ -16,6 +16,7 @@ use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 use crate::core::components::ComponentSet;
+use crate::core::css_lexer::lex_css;
 use crate::core::normalize::{
     extract_colors, extract_lengths, parse_color_string, Rgba, PX_PER_EM,
 };
@@ -134,6 +135,35 @@ pub(crate) fn collect_chrome(parts: &[&str]) -> (Vec<String>, Vec<String>) {
             .map(crate::core::normalize::format_px)
             .collect(),
     )
+}
+
+/// Px lengths inside `@media` / `@container` conditions of a CSS text.
+///
+/// Generated pages inline the system's `tokens.css` verbatim, and the gate
+/// checks condition lengths even there, so a breakpoint only a token file
+/// defines must be gap-declared in the manifest like chrome literals.
+fn condition_length_literals(css: &str) -> Vec<String> {
+    let mut literals = Vec::new();
+    for condition in &lex_css(css).conditions {
+        for (literal, _) in extract_lengths(&condition.condition, PX_PER_EM) {
+            literals.push(literal);
+        }
+    }
+    literals
+}
+
+/// Add a CSS text's condition lengths to formatted chrome lengths.
+///
+/// Lengths stay as written (`40em`, not converted to px): the gate reads the
+/// manifest back with the system's own `root_em_px`, so conversion must not
+/// happen here at the default size.
+fn merge_condition_lengths(mut lengths: Vec<String>, css: &str) -> Vec<String> {
+    for literal in condition_length_literals(css) {
+        if !lengths.contains(&literal) {
+            lengths.push(literal);
+        }
+    }
+    lengths
 }
 
 pub(crate) fn manifest_comment(colors: &[String], lengths: &[String], label: &str) -> String {
@@ -1579,12 +1609,13 @@ fn check_pill(check_pass: Option<bool>) -> String {
 
 /// Render a complete, self-contained style-guide HTML document.
 pub fn render_style_guide(input: &StyleGuideInput<'_>) -> String {
+    let tokens_css = sanitize_style_payload(input.tokens_css);
     let (chrome_colors, chrome_lengths) = collect_chrome(&[STYLEGUIDE_CHROME_CSS]);
+    let chrome_lengths = merge_condition_lengths(chrome_lengths, &tokens_css);
     let manifest = manifest_comment(&chrome_colors, &chrome_lengths, "style-guide chrome");
     let legend = legend_values_html(&chrome_colors, &chrome_lengths, "sg-legend");
 
     let has_dark = input.token_doc.has_dark();
-    let tokens_css = sanitize_style_payload(input.tokens_css);
     let light_count = input.token_doc.light.len();
     let dark_count = input.token_doc.dark.len();
 
@@ -1684,12 +1715,6 @@ fn wrap_token_fragment(tokens_css: &str) -> String {
 pub fn render_artboard(title: &str, slug: &str, tokens_css: &str, components_css: &str) -> String {
     let template = ARTBOARD_TEMPLATE;
     let style = artboard_style_block(template);
-    let (chrome_colors, chrome_lengths) = collect_chrome(&[style]);
-    let manifest = manifest_comment(&chrome_colors, &chrome_lengths, "artboard chrome");
-    let legend = legend_values_html(&chrome_colors, &chrome_lengths, "ab-legend");
-
-    let title = esc(title);
-    let slug = esc(slug);
     let wrapped = wrap_token_fragment(tokens_css);
     let tokens = sanitize_style_payload(&wrapped);
     let components = if components_css.trim().is_empty() {
@@ -1697,6 +1722,14 @@ pub fn render_artboard(title: &str, slug: &str, tokens_css: &str, components_css
     } else {
         sanitize_style_payload(components_css)
     };
+    let (chrome_colors, chrome_lengths) = collect_chrome(&[style]);
+    let chrome_lengths = merge_condition_lengths(chrome_lengths, &tokens);
+    let chrome_lengths = merge_condition_lengths(chrome_lengths, &components);
+    let manifest = manifest_comment(&chrome_colors, &chrome_lengths, "artboard chrome");
+    let legend = legend_values_html(&chrome_colors, &chrome_lengths, "ab-legend");
+
+    let title = esc(title);
+    let slug = esc(slug);
 
     fill_template(
         template,
@@ -1794,6 +1827,82 @@ mod tests {
             font_weights: weights,
             components: None,
         }
+    }
+
+    #[test]
+    fn style_guide_with_off_scale_token_media_query_passes_strict_check() {
+        let css =
+            format!("{PENNY_STYLE}\n@media (min-width: 613px) {{ :root {{ --oil: 1px }} }}\n");
+        let doc = parse_tokens_css(&css);
+        let input = penny_input(&doc, &css, &[], &[], &[]);
+        let html = render_style_guide(&input);
+        let report = crate::core::conformance::check_artifact_strict(&html, &css);
+        assert!(report.ok, "{:?}", report.violations);
+        assert!(
+            report
+                .gaps_used
+                .lengths
+                .iter()
+                .any(|length| length == "613px"),
+            "{:?}",
+            report.gaps_used
+        );
+    }
+
+    #[test]
+    fn style_guide_em_breakpoint_passes_at_a_custom_root_em() {
+        let css = format!("{PENNY_STYLE}\n@media (min-width: 40em) {{ :root {{ --oil: 1px }} }}\n");
+        let doc = parse_tokens_css(&css);
+        let input = penny_input(&doc, &css, &[], &[], &[]);
+        let html = render_style_guide(&input);
+        let report = crate::core::conformance::check_artifact(
+            &html,
+            &css,
+            &crate::core::conformance::CheckOptions {
+                root_em_px: 10.0,
+                ..crate::core::conformance::CheckOptions::default()
+            },
+        );
+        // Chrome em lengths are collected at the default root size, so at a
+        // custom root they can still mismatch below; the media condition
+        // itself must be covered at the system's own root size.
+        assert!(
+            report.violations.iter().all(|v| v.prop != "@media"),
+            "{:?}",
+            report.violations
+        );
+        assert!(
+            report
+                .gaps_used
+                .lengths
+                .iter()
+                .any(|length| length == "400px"),
+            "{:?}",
+            report.gaps_used
+        );
+    }
+
+    #[test]
+    fn artboard_with_off_scale_token_media_query_passes_strict_check() {
+        let css =
+            format!("{PENNY_STYLE}\n@media (min-width: 613px) {{ :root {{ --oil: 1px }} }}\n");
+        let html = render_artboard("Board", "demo", &css, "");
+        let report = crate::core::conformance::check_artifact_strict(&html, &css);
+        assert!(report.ok, "{:?}", report.violations);
+        assert!(
+            report
+                .gaps_used
+                .lengths
+                .iter()
+                .any(|length| length == "613px"),
+            "{:?}",
+            report.gaps_used
+        );
+
+        let components = "@media (max-width: 613px) { .x { color: var(--color-text) } }";
+        let html = render_artboard("Board", "demo", PENNY_STYLE, components);
+        let report = crate::core::conformance::check_artifact_strict(&html, PENNY_STYLE);
+        assert!(report.ok, "{:?}", report.violations);
     }
 
     fn manifest_values(html: &str) -> (Vec<String>, Vec<String>) {

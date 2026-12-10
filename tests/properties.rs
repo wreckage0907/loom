@@ -8,10 +8,11 @@
 // Test helpers fail loudly by design; the no-panic lints guard shipped code.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use loom::config::CheckMode;
 use loom::core::artifact::{
     artifact_id, page_title, parse_artifact_id, render_doc, validate_sidecar, Kind, Sidecar,
 };
-use loom::core::conformance::check_artifact_strict;
+use loom::core::conformance::{check_artifact, check_artifact_strict, CheckOptions};
 use loom::core::css_lexer::{lex_css, lex_html};
 use loom::core::fuzzy::rank;
 use loom::core::names::{check_artifact_name, check_slug, is_safe_segment};
@@ -67,6 +68,10 @@ const FRAGMENTS: &[&str] = &[
     "padding",
     ":root",
     "@media (prefers-color-scheme: dark)",
+    "@media (max-width: 613px) {",
+    "@media (min-width: 300px) {",
+    "@container sidebar (min-width: 30em) {",
+    "\u{feff}@media (max-width: 613px) {",
     "<style>",
     "</style>",
     "<div style=\"",
@@ -171,6 +176,10 @@ proptest! {
         for comment in &lexed.standalone_comments {
             assert_span(&input, comment.byte_start, comment.byte_end)?;
         }
+        for condition in &lexed.conditions {
+            assert_span(&input, condition.byte_start, condition.byte_end)?;
+            prop_assert!(condition.line >= 1);
+        }
     }
 
     #[test]
@@ -178,6 +187,10 @@ proptest! {
         let lexed = lex_html(&input);
         for region in &lexed.css_regions {
             prop_assert!(region.byte_start <= input.len());
+        }
+        for condition in &lexed.conditions {
+            assert_span(&input, condition.byte_start, condition.byte_end)?;
+            prop_assert!(condition.line >= 1);
         }
     }
 
@@ -234,6 +247,52 @@ proptest! {
                 prop_assert!(names.iter().any(|n| n == &rest[..end]), "{} not in {:?}", &rest[..end], names);
             }
         }
+    }
+
+    #[test]
+    fn media_condition_matches_the_screen_token(n in 100u32..2000) {
+        let tokens = format!(":root{{--screen:{n}px}}");
+
+        let on_scale = format!("<style>@media (min-width: {n}px) {{ .a {{ display: block }} }}</style>");
+        let report = check_artifact_strict(&on_scale, &tokens);
+        prop_assert!(
+            report.ok,
+            "{n}px should match --screen: {n}px: {:?}",
+            report.violations
+        );
+
+        let off_scale = format!(
+            "<style>@media (min-width: {}px) {{ .a {{ display: block }} }}</style>",
+            n + 1
+        );
+        let report = check_artifact_strict(&off_scale, &tokens);
+        prop_assert!(
+            report
+                .violations
+                .iter()
+                .any(|violation| violation.prop == "@media"),
+            "{}px is not a token and must be gated: {:?}",
+            n + 1,
+            report.violations
+        );
+    }
+
+    #[test]
+    fn lenient_mode_never_gates_media_conditions(n in 100u32..2000) {
+        let html = format!("<style>@media (max-width: {n}px) {{ .a {{ display: block }} }}</style>");
+        let report = check_artifact(
+            &html,
+            ":root{--screen:640px}",
+            &CheckOptions {
+                mode: CheckMode::Lenient,
+                ..CheckOptions::default()
+            },
+        );
+        prop_assert!(
+            report.violations.iter().all(|violation| violation.prop != "@media"),
+            "lenient mode must not gate a media condition: {:?}",
+            report.violations
+        );
     }
 
     #[test]

@@ -27,17 +27,17 @@ cargo kani                                     # bounded proofs; CI runs this, l
 | Feedback | One-pass script, hooks, CI matrix, `--locked`, isolated `LOOM_HOME`, fixed seeds | `scripts/`, `.github/workflows/` | `scripts/verify.sh` |
 | Judgment | Contracts and conventions no tool can decide | `AGENTS.md`, `skills/`, PR template | review |
 
-The test suite is 238 tests and takes about two seconds warm. Keep it that way: a slow suite stops being a feedback loop.
+The test suite is 284 tests and takes about two seconds warm. Keep it that way: a slow suite stops being a feedback loop.
 
 ## Test map
 
 | File | Tests | Covers |
 |---|---|---|
-| `src/**` modules | 181 | Unit behaviour beside the code: lexer, normalize, conformance (including the 34-case Python parity table), tokens, components, style guide, gallery, diff, store, config, TUI |
-| `tests/cli_integration.rs` | 30 | The compiled binary end to end: every command, the `--json` envelope, exit codes, sidecars, the menu, a fake `agent-browser` |
+| `src/**` modules | 222 | Unit behaviour beside the code: lexer, normalize, conformance (including the 34-case Python parity table), tokens, components, style guide, gallery, diff, store, config, TUI |
+| `tests/cli_integration.rs` | 32 | The compiled binary end to end: every command, the `--json` envelope, exit codes, sidecars, the menu, a fake `agent-browser` |
 | `tests/core_parity.rs` | 7 | The pipeline oracle: harvest → aggregate → tokens → style guide → strict check, and code → artboard → check. Loom's own generated HTML must pass loom's own gate |
 | `tests/core_purity.rs` | 1 | Structural purity: parses every `src/core` file with `syn`, flattens multiline `use` groups, ignores comments and strings, and rejects impure paths |
-| `tests/properties.rs` | 19 | Invariants over generated input: round trips, totality, span bounds, path safety, rename reversibility, deterministic checks, fuzzy ordering |
+| `tests/properties.rs` | 22 | Invariants over generated input: round trips, totality, span bounds, path safety, rename reversibility, deterministic checks, fuzzy ordering |
 | `src/tui/app.rs` | — | Model-based proptest: no key sequence can push the cursor or category out of range, and every `Open` names a visible entry |
 | `src/tui/ui.rs` | — | One committed `insta` snapshot of the menu frame |
 

@@ -46,6 +46,36 @@ pub enum StyleContext {
     SvgAttribute,
 }
 
+/// Which at-rule a condition belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConditionAtRule {
+    Media,
+    Container,
+}
+
+impl ConditionAtRule {
+    /// `"@media"` or `"@container"`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Media => "@media",
+            Self::Container => "@container",
+        }
+    }
+}
+
+/// The condition text of an `@media` / `@container` rule, with its position.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AtRuleCondition {
+    pub at_rule: ConditionAtRule,
+    /// Prelude text after the at-rule keyword, comments stripped, trimmed.
+    /// `@media (max-width: 613px)` -> `(max-width: 613px)`.
+    pub condition: String,
+    /// 1-based line of the `@` that starts the rule.
+    pub line: usize,
+    pub byte_start: usize,
+    pub byte_end: usize,
+}
+
 /// A CSS comment, with its exact span.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CssComment {
@@ -105,6 +135,7 @@ impl CssDeclaration {
 pub struct LexedCss {
     pub declarations: Vec<CssDeclaration>,
     pub standalone_comments: Vec<CssComment>,
+    pub conditions: Vec<AtRuleCondition>,
 }
 
 /// A raw CSS region with a line anchor, used by pattern rules.
@@ -122,6 +153,7 @@ pub struct CssRegion {
 pub struct LexedStyles {
     pub declarations: Vec<CssDeclaration>,
     pub standalone_comments: Vec<CssComment>,
+    pub conditions: Vec<AtRuleCondition>,
     /// Visible text (outside `<style>`, `<script>`, tags and comments).
     pub legend_text: String,
     /// Raw CSS regions (style blocks / style attributes / whole CSS document).
@@ -209,6 +241,23 @@ fn skip_string(src: &Source, i: usize, hi: usize) -> usize {
     hi
 }
 
+/// Like `skip_string`, for text between rules: the index after the string and
+/// whether it was closed. A raw newline ends a CSS string, so an unterminated
+/// quote cannot hide the rules after it.
+fn skip_prelude_string(src: &Source, i: usize, hi: usize) -> (usize, bool) {
+    let quote = src.chars[i];
+    let mut j = i + 1;
+    while j < hi {
+        match src.chars[j] {
+            '\\' => j += 2,
+            ch if ch == quote => return (j + 1, true),
+            '\n' => return (j, false),
+            _ => j += 1,
+        }
+    }
+    (hi, false)
+}
+
 /// Index of the `}` matching the `{` at `open`, or `hi` when unmatched.
 fn match_brace(src: &Source, open: usize, hi: usize) -> usize {
     let mut depth = 0i32;
@@ -238,6 +287,112 @@ fn match_brace(src: &Source, open: usize, hi: usize) -> usize {
     hi
 }
 
+/// True for a character that continues an at-rule keyword, as in `@mediafoo`.
+fn is_ident_char(ch: char) -> bool {
+    ch.is_alphanumeric() || ch == '_' || ch == '-'
+}
+
+/// True for characters that fill a prelude without being content: whitespace
+/// and a leading UTF-8 byte-order mark (U+FEFF).
+fn is_prelude_filler(ch: char) -> bool {
+    ch.is_whitespace() || ch == '\u{feff}'
+}
+
+/// First and last (exclusive) non-filler indices in `lo..hi`, ignoring
+/// comments, plus the comment-stripped text. A byte-order mark is replaced by
+/// a space like a comment so it never becomes the first content character.
+fn condition_text(src: &Source, lo: usize, hi: usize) -> Option<(usize, usize, String)> {
+    let mut stripped = String::with_capacity(hi.saturating_sub(lo));
+    let mut first: Option<usize> = None;
+    let mut last_end = lo;
+    let mut i = lo;
+    while i < hi {
+        if is_comment_start(src, i, hi) {
+            let (end, _) = read_comment(src, i, hi);
+            stripped.push(' ');
+            i = end;
+            continue;
+        }
+        let ch = src.chars[i];
+        if is_prelude_filler(ch) {
+            stripped.push(if ch.is_whitespace() { ch } else { ' ' });
+            i += 1;
+            continue;
+        }
+        stripped.push(ch);
+        if first.is_none() {
+            first = Some(i);
+        }
+        last_end = i + 1;
+        i += 1;
+    }
+    Some((first?, last_end, stripped))
+}
+
+/// Match a stripped prelude against `@media` / `@container`.
+fn condition_at_rule(text: &str) -> Option<(ConditionAtRule, usize)> {
+    let rest = text.strip_prefix('@')?;
+    let lower = rest.to_ascii_lowercase();
+    for (keyword, at_rule) in [
+        ("media", ConditionAtRule::Media),
+        ("container", ConditionAtRule::Container),
+    ] {
+        if lower.starts_with(keyword) {
+            let next = rest[keyword.len()..].chars().next();
+            if next.is_none_or(|ch| !is_ident_char(ch)) {
+                return Some((at_rule, keyword.len()));
+            }
+        }
+    }
+    None
+}
+
+/// Record the condition of an `@media` / `@container` prelude at `lo..hi`.
+/// First non-filler, non-comment index in `lo..hi`, so ordinary selectors
+/// never pay for a stripped prelude string.
+fn first_prelude_content(src: &Source, lo: usize, hi: usize) -> Option<usize> {
+    let mut i = lo;
+    while i < hi {
+        if is_comment_start(src, i, hi) {
+            let (end, _) = read_comment(src, i, hi);
+            i = end;
+            continue;
+        }
+        if is_prelude_filler(src.chars[i]) {
+            i += 1;
+            continue;
+        }
+        return Some(i);
+    }
+    None
+}
+
+fn record_condition(src: &Source, lo: usize, hi: usize, out: &mut LexedCss) {
+    let Some(first) = first_prelude_content(src, lo, hi) else {
+        return;
+    };
+    if src.chars[first] != '@' {
+        return;
+    }
+    let Some((at, end, stripped)) = condition_text(src, lo, hi) else {
+        return;
+    };
+    if src.chars[at] != '@' {
+        return;
+    }
+    let text = stripped.trim_matches(is_prelude_filler);
+    let Some((at_rule, keyword_len)) = condition_at_rule(text) else {
+        return;
+    };
+    out.conditions.push(AtRuleCondition {
+        at_rule,
+        condition: text[1 + keyword_len..].trim().to_string(),
+        line: src.line(at),
+        byte_start: src.byte(at),
+        byte_end: src.byte(end),
+    });
+}
+
 /// Parse a full CSS document (a flat list of rules / at-rules).
 pub fn lex_css(css: &str) -> LexedCss {
     let src = Source::new(css);
@@ -255,6 +410,7 @@ pub fn lex_declaration_body(body: &str) -> LexedCss {
 }
 
 fn parse_block(src: &Source, lo: usize, hi: usize, out: &mut LexedCss) {
+    let mut seg_start = lo;
     let mut i = lo;
     while i < hi {
         if is_comment_start(src, i, hi) {
@@ -273,11 +429,31 @@ fn parse_block(src: &Source, lo: usize, hi: usize, out: &mut LexedCss) {
             i = end;
             continue;
         }
+        // A CSS escape (`\'`, `\{`, `\;`) is data, never a delimiter.
+        if src.chars[i] == '\\' {
+            i += 2;
+            continue;
+        }
+        // A quote outside a comment opens a string; `{`, `}` and `;` inside it
+        // are data, so skip to its end before looking for block delimiters.
+        if src.chars[i] == '\'' || src.chars[i] == '"' {
+            let (end, closed) = skip_prelude_string(src, i, hi);
+            i = end;
+            if !closed {
+                seg_start = i;
+            }
+            continue;
+        }
         if src.chars[i] == '{' {
+            record_condition(src, seg_start, i, out);
             let close = match_brace(src, i, hi);
             parse_body(src, i + 1, close.min(hi), out, StyleContext::StyleBlock);
             i = if close < hi { close + 1 } else { hi };
+            seg_start = i;
             continue;
+        }
+        if src.chars[i] == ';' {
+            seg_start = i + 1;
         }
         i += 1;
     }
@@ -330,6 +506,7 @@ fn parse_body(src: &Source, lo: usize, hi: usize, out: &mut LexedCss, context: S
             '{' if paren == 0 => {
                 // Nested block (e.g. @media / @keyframes): the preceding text
                 // is a selector, not a declaration.
+                record_condition(src, seg_start, i, out);
                 let close = match_brace(src, i, hi);
                 parse_body(src, i + 1, close.min(hi), out, context);
                 i = if close < hi { close + 1 } else { hi };
@@ -604,6 +781,12 @@ fn offset_comment(comment: &mut CssComment, base_line: usize, base_byte: usize) 
     comment.span.line += base_line.saturating_sub(1);
 }
 
+fn offset_condition(condition: &mut AtRuleCondition, base_line: usize, base_byte: usize) {
+    condition.line += base_line.saturating_sub(1);
+    condition.byte_start += base_byte;
+    condition.byte_end += base_byte;
+}
+
 /// Lex an HTML artifact into declarations, standalone comments, CSS regions and
 /// visible legend text.
 pub fn lex_html(html: &str) -> LexedStyles {
@@ -629,6 +812,10 @@ pub fn lex_html(html: &str) -> LexedStyles {
         for mut comment in lexed.standalone_comments {
             offset_comment(&mut comment, base_line, content.start());
             out.standalone_comments.push(comment);
+        }
+        for mut condition in lexed.conditions {
+            offset_condition(&mut condition, base_line, content.start());
+            out.conditions.push(condition);
         }
 
         out.css_regions.push(CssRegion {
@@ -914,6 +1101,57 @@ mod tests {
     }
 
     #[test]
+    fn brace_inside_top_level_string_does_not_swallow_later_rules() {
+        let css = r#"[data-x="a{b"] { color: red }
+@media (max-width: 613px) { .a { color: red } }"#;
+        let lexed = lex_css(css);
+        assert_eq!(lexed.conditions.len(), 1);
+        let condition = &lexed.conditions[0];
+        assert_eq!(condition.condition, "(max-width: 613px)");
+        assert_eq!(condition.line, 2);
+        let declarations: Vec<(&str, &str)> = lexed
+            .declarations
+            .iter()
+            .map(|decl| (decl.prop.as_str(), decl.value.as_str()))
+            .collect();
+        assert_eq!(declarations, vec![("color", "red"), ("color", "red")]);
+    }
+
+    #[test]
+    fn escaped_quote_in_selector_does_not_swallow_later_rules() {
+        let css = ".don\\'t-care { color: red }\n@media (max-width: 613px) { .a { color: red } }";
+        let lexed = lex_css(css);
+        assert_eq!(lexed.conditions.len(), 1);
+        assert_eq!(lexed.conditions[0].condition, "(max-width: 613px)");
+        assert_eq!(lexed.declarations.len(), 2);
+    }
+
+    #[test]
+    fn unterminated_quote_between_rules_does_not_swallow_later_rules() {
+        let css = "[data-x=\"a] { color: red }\n@media (max-width: 613px) { .a { color: red } }";
+        let lexed = lex_css(css);
+        assert_eq!(lexed.conditions.len(), 1);
+        assert_eq!(lexed.conditions[0].condition, "(max-width: 613px)");
+        assert_eq!(lexed.conditions[0].line, 2);
+    }
+
+    #[test]
+    fn brace_inside_supports_string_does_not_swallow_later_rules() {
+        let css = "@supports (content: \"{\") { .b { color: red } }\n@media (max-width: 613px) { .a { color: red } }";
+        let lexed = lex_css(css);
+        assert_eq!(lexed.conditions.len(), 1);
+        let condition = &lexed.conditions[0];
+        assert_eq!(condition.condition, "(max-width: 613px)");
+        assert_eq!(condition.line, 2);
+        let declarations: Vec<(&str, &str)> = lexed
+            .declarations
+            .iter()
+            .map(|decl| (decl.prop.as_str(), decl.value.as_str()))
+            .collect();
+        assert_eq!(declarations, vec![("color", "red"), ("color", "red")]);
+    }
+
+    #[test]
     fn nested_blocks_are_walked() {
         let css = r#"@media (max-width: 600px) {
   .a { margin: 7px; }
@@ -996,5 +1234,168 @@ mod tests {
         assert!(!text.contains("#123456"), "{text}");
         assert!(!text.contains("#abcdef"), "{text}");
         assert!(text.contains('\u{2014}'), "entity should decode: {text}");
+    }
+
+    #[test]
+    fn records_top_level_media_condition() {
+        let css = "@media (max-width: 613px) {\n  .a { color: red }\n}\n";
+        let lexed = lex_css(css);
+        assert_eq!(lexed.conditions.len(), 1);
+        let condition = &lexed.conditions[0];
+        assert_eq!(condition.at_rule, ConditionAtRule::Media);
+        assert_eq!(condition.at_rule.as_str(), "@media");
+        assert_eq!(condition.condition, "(max-width: 613px)");
+        assert_eq!(condition.line, 1);
+        assert_eq!(
+            &css[condition.byte_start..condition.byte_end],
+            "@media (max-width: 613px)"
+        );
+    }
+
+    #[test]
+    fn records_container_condition() {
+        let css = "@container sidebar (min-width: 30em) { .a { margin: 7px } }";
+        let lexed = lex_css(css);
+        assert_eq!(lexed.conditions.len(), 1);
+        let condition = &lexed.conditions[0];
+        assert_eq!(condition.at_rule, ConditionAtRule::Container);
+        assert_eq!(condition.at_rule.as_str(), "@container");
+        assert_eq!(condition.condition, "sidebar (min-width: 30em)");
+        assert_eq!(condition.line, 1);
+    }
+
+    #[test]
+    fn records_uppercase_at_rule() {
+        let css = "@MEDIA (max-width: 613px) { .a { color: red } }";
+        let lexed = lex_css(css);
+        assert_eq!(lexed.conditions.len(), 1);
+        assert_eq!(lexed.conditions[0].at_rule, ConditionAtRule::Media);
+        assert_eq!(lexed.conditions[0].condition, "(max-width: 613px)");
+    }
+
+    #[test]
+    fn condition_after_import_is_not_glued() {
+        let css = "@import url(x);\n@media (max-width: 613px) { .a { color: red } }";
+        let lexed = lex_css(css);
+        assert_eq!(lexed.conditions.len(), 1);
+        assert_eq!(lexed.conditions[0].condition, "(max-width: 613px)");
+        assert_eq!(lexed.conditions[0].line, 2);
+    }
+
+    #[test]
+    fn leading_bom_does_not_hide_condition() {
+        let css = "\u{feff}@media (max-width: 613px) { .a { color: red } }";
+        let lexed = lex_css(css);
+        assert_eq!(lexed.conditions.len(), 1);
+        let condition = &lexed.conditions[0];
+        assert_eq!(condition.condition, "(max-width: 613px)");
+        assert_eq!(condition.line, 1);
+        assert_eq!(condition.byte_start, '\u{feff}'.len_utf8());
+        assert_eq!(
+            &css[condition.byte_start..condition.byte_end],
+            "@media (max-width: 613px)"
+        );
+    }
+
+    #[test]
+    fn leading_bom_before_import_still_records_condition() {
+        let css = "\u{feff}@import url(x);\n@media (max-width: 613px) { .a { color: red } }";
+        let lexed = lex_css(css);
+        assert_eq!(lexed.conditions.len(), 1);
+        assert_eq!(lexed.conditions[0].condition, "(max-width: 613px)");
+        assert_eq!(lexed.conditions[0].line, 2);
+    }
+
+    #[test]
+    fn condition_after_standalone_comment_is_clean() {
+        let css = "/* note */\n@media (max-width: 613px) { .a { color: red } }";
+        let lexed = lex_css(css);
+        assert_eq!(lexed.standalone_comments.len(), 1);
+        assert_eq!(lexed.conditions.len(), 1);
+        assert_eq!(lexed.conditions[0].condition, "(max-width: 613px)");
+        assert_eq!(lexed.conditions[0].line, 2);
+    }
+
+    #[test]
+    fn comment_inside_prelude_is_stripped() {
+        let css = "@media /* narrow */ (max-width: 613px) { .a { color: red } }";
+        let lexed = lex_css(css);
+        assert_eq!(lexed.conditions.len(), 1);
+        assert_eq!(lexed.conditions[0].condition, "(max-width: 613px)");
+    }
+
+    #[test]
+    fn nested_media_inside_supports_is_recorded() {
+        let css = "@supports (display: grid) {\n  @media (max-width: 613px) {\n    .a { color: red }\n  }\n}\n";
+        let lexed = lex_css(css);
+        assert_eq!(lexed.conditions.len(), 1);
+        assert_eq!(lexed.conditions[0].condition, "(max-width: 613px)");
+        assert_eq!(lexed.conditions[0].line, 2);
+        let props: Vec<&str> = lexed.declarations.iter().map(|d| d.prop.as_str()).collect();
+        assert_eq!(props, vec!["color"]);
+    }
+
+    #[test]
+    fn nested_conditions_keep_source_order() {
+        let css = "@media (min-width: 1px) {\n  .a {\n    @media (max-width: 2px) {\n      color: red;\n    }\n  }\n}\n@container c (min-width: 3px) { .b { margin: 1px } }";
+        let lexed = lex_css(css);
+        let conditions: Vec<&str> = lexed
+            .conditions
+            .iter()
+            .map(|condition| condition.condition.as_str())
+            .collect();
+        assert_eq!(
+            conditions,
+            vec!["(min-width: 1px)", "(max-width: 2px)", "c (min-width: 3px)"]
+        );
+    }
+
+    #[test]
+    fn condition_without_space_after_keyword_is_recorded() {
+        let css = "@media(min-width:1px){ .a { color: red } }";
+        let lexed = lex_css(css);
+        assert_eq!(lexed.conditions.len(), 1);
+        assert_eq!(lexed.conditions[0].condition, "(min-width:1px)");
+    }
+
+    #[test]
+    fn longer_at_rule_name_is_not_recorded() {
+        let css = "@mediafoo (max-width: 613px) { .a { color: red } }";
+        let lexed = lex_css(css);
+        assert!(lexed.conditions.is_empty());
+    }
+
+    #[test]
+    fn plain_rules_and_keyframes_record_no_condition() {
+        let css = ".a { color: red }\n@keyframes x { from { opacity: 0 } to { opacity: 1 } }";
+        let lexed = lex_css(css);
+        assert!(lexed.conditions.is_empty());
+    }
+
+    #[test]
+    fn multi_line_prelude_keeps_start_line() {
+        let css =
+            "@media\n  (max-width: 613px)\n  and (min-width: 300px) {\n  .a { color: red }\n}";
+        let lexed = lex_css(css);
+        assert_eq!(lexed.conditions.len(), 1);
+        let condition = &lexed.conditions[0];
+        assert_eq!(condition.line, 1);
+        assert!(condition.condition.contains("max-width: 613px"));
+        assert!(condition.condition.contains("and"));
+        assert!(condition.condition.contains("min-width: 300px"));
+    }
+
+    #[test]
+    fn html_style_block_offsets_condition_lines() {
+        let html = "<!doctype html>\n<style>\n@media (max-width: 613px) {\n  .a { color: #123456; }\n}\n</style>\n";
+        let lexed = lex_html(html);
+        assert_eq!(lexed.conditions.len(), 1);
+        let condition = &lexed.conditions[0];
+        assert_eq!(condition.line, 3);
+        assert_eq!(condition.byte_start, html.find("@media").unwrap_or(0));
+        assert_eq!(
+            &html[condition.byte_start..condition.byte_end],
+            "@media (max-width: 613px)"
+        );
     }
 }

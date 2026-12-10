@@ -221,6 +221,58 @@ fn check_length_fix_names_tokens_the_starter_system_defines() {
 }
 
 #[test]
+fn check_gates_media_condition_lengths() {
+    let ws = Workspace::new();
+    ws.init("demo");
+    ws.bind("demo");
+
+    let tokens = ws.system_dir("demo").join("tokens.css");
+    fs::write(&tokens, ":root{--ink:#0f172a;--screen-md:768px}\n").unwrap();
+
+    let good = ws.work.path().join("good-media.html");
+    fs::write(
+        &good,
+        "<!doctype html><style>@media (min-width: 768px) { .a { color: var(--ink) } }</style><body>ok</body>",
+    )
+    .unwrap();
+    let mut command = ws.run(&["check", good.to_str().unwrap(), "--json"]);
+    let assert = command.assert().code(0);
+    let report = parse_json(&assert.get_output().stdout);
+    assert_eq!(report["ok"], Value::Bool(true));
+    assert!(report["violations"].as_array().unwrap().is_empty());
+
+    let bad = ws.work.path().join("bad-media.html");
+    fs::write(
+        &bad,
+        "<!doctype html><style>@media (max-width: 613px) { .a { color: var(--ink) } }</style><body>bad</body>",
+    )
+    .unwrap();
+    let mut command = ws.run(&["check", bad.to_str().unwrap(), "--json"]);
+    let assert = command.assert().code(1);
+    let report = parse_json(&assert.get_output().stdout);
+    assert_eq!(report["ok"], Value::Bool(false));
+    let violations = report["violations"].as_array().expect("violations");
+    let condition = violations
+        .iter()
+        .find(|violation| violation["prop"] == "@media")
+        .expect("media condition violation");
+    assert_eq!(condition["rule"], "off-system-length");
+    assert_eq!(condition["value"], "613px");
+    let fix = condition["fix"].as_str().expect("fix hint");
+    assert!(!fix.contains("var("), "{fix}");
+
+    let mut command = ws.run(&["check", bad.to_str().unwrap(), "--lenient", "--json"]);
+    let assert = command.assert().code(0);
+    let report = parse_json(&assert.get_output().stdout);
+    assert_eq!(report["ok"], Value::Bool(true));
+    assert!(report["violations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|violation| violation["prop"] != "@media"));
+}
+
+#[test]
 fn check_missing_file_and_invalid_flag_use_the_exit_code_contract() {
     let ws = Workspace::new();
 
