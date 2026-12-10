@@ -859,7 +859,7 @@ fn condition_length_fix(closest: &[(&str, PxKey)]) -> String {
         .collect::<Vec<_>>()
         .join(", ");
     format!(
-        "The system's breakpoints are {scale}. Write the literal value of one of them, add a breakpoint token for the value you need, or declare a gap with a matching legend entry. A CSS variable cannot be used in a media or container condition."
+        "The system's closest breakpoints are {scale}. Write the literal value of one of them, add a breakpoint token for the value you need, or declare a gap with a matching legend entry. A CSS variable cannot be used in a media or container condition."
     )
 }
 
@@ -2097,7 +2097,7 @@ mod tests {
         );
         assert!(
             violation.fix.starts_with(
-                "The system's breakpoints are 640px (--screen-sm), 768px (--screen-md)."
+                "The system's closest breakpoints are 640px (--screen-sm), 768px (--screen-md)."
             ),
             "{}",
             violation.fix
@@ -2147,7 +2147,7 @@ mod tests {
         assert_eq!(report.violations.len(), 1, "{:?}", report.violations);
         let fix = &report.violations[0].fix;
         assert!(
-            fix.contains("The system's breakpoints are 640px (--screen-sm)."),
+            fix.contains("The system's closest breakpoints are 640px (--screen-sm)."),
             "{fix}"
         );
         assert!(!fix.contains("--max-width-xl"), "{fix}");
@@ -2162,7 +2162,7 @@ mod tests {
         assert_eq!(report.violations.len(), 1, "{:?}", report.violations);
         let fix = &report.violations[0].fix;
         assert!(
-            fix.contains("The system's breakpoints are 320px (--screen-sm)"),
+            fix.contains("The system's closest breakpoints are 320px (--screen-sm)"),
             "{fix}"
         );
         assert!(fix.contains("add a breakpoint token"), "{fix}");
