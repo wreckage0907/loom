@@ -88,6 +88,8 @@ loom open <id|slug|file> [--no-open]     # open in the browser; a system opens i
 loom show [slug] --json | loom doctor    # one system in depth; store health
 ```
 
+For an older cached guide, run `loom open <slug> --regenerate --no-open`. The offline file starts on Overview. Search sections in the sidebar or mobile Sections menu. Link directly to Colors with `#palette` or an existing recipe with `#component-<name>`. Rules includes the exception legend. Check the entire file with `loom check <path> --system <slug> --strict`, including inactive sections.
+
 ## Request
 
 $ARGUMENTS

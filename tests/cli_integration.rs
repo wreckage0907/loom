@@ -368,6 +368,37 @@ fn check_missing_file_and_invalid_flag_use_the_exit_code_contract() {
 }
 
 #[test]
+fn regenerate_replaces_cached_guide_with_offline_sections() {
+    let ws = Workspace::new();
+    ws.run(&["init", "demo", "--description", "Travel & <maps>"])
+        .assert()
+        .success();
+    let guide = ws.system_dir("demo").join("style-guide.html");
+    fs::write(&guide, "<h1>Old guide</h1>").unwrap();
+    let opened = ws.success_json(&["open", "demo", "--regenerate", "--no-open", "--json"]);
+    assert_eq!(opened["generated"], true);
+    assert_eq!(opened["opened"], false);
+    assert_eq!(opened["check_pass"], true);
+    let html = read(&guide);
+    assert!(!html.contains("Old guide"));
+    assert!(html.contains("Travel &amp; &lt;maps&gt;"));
+    assert!(html.contains("Offline snapshot"));
+    assert!(html.contains("Light only · dark preview"));
+    assert!(html.contains("aria-label=\"Search sections\""));
+    assert!(!html.contains("href=\"#elevation\""));
+    assert!(!html.contains("id=\"elevation\""));
+    let report = ws.success_json(&[
+        "check",
+        guide.to_str().unwrap(),
+        "--strict",
+        "--system",
+        "demo",
+        "--json",
+    ]);
+    assert_eq!(report["ok"], true);
+}
+
+#[test]
 fn open_regenerates_a_checkable_style_guide() {
     let ws = Workspace::new();
     ws.init("demo");
@@ -904,7 +935,21 @@ fn context_new_show_and_style_guide_use_the_recipes() {
     let opened = ws.success_json(&["open", "demo", "--no-open", "--regenerate", "--json"]);
     assert_eq!(opened["check_pass"], Value::Bool(true));
     let guide = read(ws.system_dir("demo").join("style-guide.html"));
-    assert!(guide.contains("id=\"component-button\""));
+    assert_eq!(guide.matches("id=\"component-button\"").count(), 1);
+    assert_eq!(guide.matches("href=\"#component-button\"").count(), 1);
+    assert!(guide.contains("@scope (.sg-specimen)"));
+    ws.run(&[
+        "check",
+        ws.system_dir("demo")
+            .join("style-guide.html")
+            .to_str()
+            .unwrap(),
+        "--system",
+        "demo",
+        "--strict",
+    ])
+    .assert()
+    .success();
     assert!(guide.contains("<button class=\"demo-button is-hover\""));
     assert!(guide.contains(".sg-specimen { background: var(--color-bg); }"));
     assert!(guide.contains("demo-ui @ abc123"));

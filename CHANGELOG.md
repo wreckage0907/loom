@@ -5,6 +5,7 @@ All notable changes to loom. Format: [Keep a Changelog](https://keepachangelog.c
 ## [Unreleased]
 
 ### Added
+- Offline style guides open on Overview with searchable sections, a phone picker and bookmarkable recipe links. Run `loom open <slug> --regenerate` to refresh a cached guide (#53).
 - `install.sh` installs the latest release in one command: `curl -fsSL https://raw.githubusercontent.com/wreckage0907/loom/main/install.sh | sh`. It verifies the checksum, puts `loom` in `~/.local/bin`, and copies the agent skill to `~/.agents/skills` (and `~/.claude/skills` when Claude Code is installed).
 - `scripts/verify.sh` runs format-check, clippy, hygiene and the test suite in one deterministic pass.
 - `tests/core_purity.rs` parses every `src/core` file and rejects impure imports and paths structurally, so multiline `use` groups, aliases and comments cannot fool the hygiene regex.

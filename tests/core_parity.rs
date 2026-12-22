@@ -65,6 +65,7 @@ fn guide_html<'a>(
     render_style_guide(&StyleGuideInput {
         slug,
         name,
+        description: None,
         provenance,
         tokens_css,
         token_doc,
@@ -442,13 +443,25 @@ fn merged_light_and_dark_style_guide_is_strict_clean() {
 
     assert!(html.contains("data-theme=\"light\""));
     assert!(html.contains("sg-theme-toggle"));
-    assert!(html.contains("system ships dark tokens"));
+    assert!(html.contains("Light and dark"));
     assert!(html.contains("[data-theme=\"dark\"]"));
     assert!(html.contains("--color-accent-1: #788cff;"));
     assert!(html.contains("--color-accent-1: #635bff;"));
 
     let report = check_artifact_strict(&html, &merged);
     assert_strict_clean("merged light/dark style guide", &report);
+
+    // The browser starts on Overview. Invisible colors still belong to the gate.
+    let broken = html.replacen(
+        r#"id="palette""#,
+        r#"id="palette" style="color: #123abc""#,
+        1,
+    );
+    let report = check_artifact_strict(&broken, &merged);
+    assert!(report
+        .violations
+        .iter()
+        .any(|v| v.rule == "off-system-color" && v.value == "#123abc"));
 }
 
 #[test]
