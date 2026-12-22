@@ -19,6 +19,7 @@ use loom::core::names::{check_artifact_name, check_slug, is_safe_segment};
 use loom::core::normalize::{
     extract_colors, extract_lengths, format_px, normalize_px, parse_color_string, parse_hex, Rgba,
 };
+use loom::core::styleguide::{render_style_guide, StyleGuideInput};
 use loom::core::tokens::{parse_tokens_css, rename_token_in_css};
 use loom::harvest::parse_eval_output;
 use proptest::prelude::*;
@@ -116,6 +117,26 @@ fn assert_span(input: &str, start: usize, end: usize) -> Result<(), TestCaseErro
 proptest! {
     #![proptest_config(config())]
 
+    #[test]
+    fn guide_metadata_cannot_create_destinations(text in ".{0,60}", motion in any::<bool>()) {
+        let css = if motion { ":root { --duration-fast: 140ms; }" } else { ":root {}" };
+        let doc = parse_tokens_css(css);
+        let hostile = format!("{text}\"><a href=\"#fake\" id=\"fake\">");
+        let html = render_style_guide(&StyleGuideInput {
+            slug: "demo", name: &hostile, description: Some(&hostile), provenance: &hostile,
+            tokens_css: css, token_doc: &doc, check_pass: None, do_rules: &[], dont_rules: &[],
+            font_weights: &[], components: None,
+        });
+        prop_assert_eq!(html.matches("href=\"#").count(), 6 + usize::from(motion));
+        prop_assert_eq!(html.contains("href=\"#elevation\""), motion);
+        prop_assert_eq!(html.contains("id=\"elevation\""), motion);
+        for link in html.split("href=\"#").skip(1) {
+            let id = link.split_once('"').unwrap().0;
+            let target = format!(" id=\"{id}\"");
+            prop_assert_eq!(html.matches(&target).count(), 1);
+        }
+    }
+
     /// Harvest JSON comes back the same however many times a browser tool
     /// string-encoded it, so `--from-harvest -` takes console output as is.
     #[test]
@@ -183,6 +204,13 @@ proptest! {
     #[test]
     fn css_lexer_spans_stay_in_bounds(input in css_like()) {
         let lexed = lex_css(&input);
+        let mut previous_end = 0;
+        for span in &lexed.root_selectors {
+            assert_span(&input, span.start, span.end)?;
+            prop_assert!(span.start >= previous_end);
+            prop_assert!(input[span.start..span.end].eq_ignore_ascii_case(":root"));
+            previous_end = span.end;
+        }
         for decl in &lexed.declarations {
             assert_span(&input, decl.byte_start, decl.byte_end)?;
         }

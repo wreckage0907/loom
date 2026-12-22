@@ -60,16 +60,16 @@ loom extract ./my-app --slug app                # a codebase or a token file
 loom extract https://stripe.com --slug ref      # a live site; add --dark to merge its dark theme
 ```
 
-`loom open acme` renders the system as a style guide: palette, type at real sizes, spacing, radii and components, with a light/dark toggle. The page gates itself and wears its own PASS badge.
+`loom open acme` opens an offline style guide on Overview. Search the sidebar or use **Sections** on a phone to jump to Colors, Typography, Components or Rules. Use `loom open acme --regenerate` to refresh an older guide.
 
 <p align="center">
-  <img src="docs/images/style-guide.png" alt="A rendered style guide with a PASS badge, token counts, a dark toggle and the palette grid" width="88%">
+  <img src="docs/images/style-guide.png" alt="Style guide Overview with section search, source, themes, check result and conventions" width="88%">
 </p>
 
 A system can also ship **component recipes**: HTML and CSS copied from your component library, built only from its tokens. Every new artboard starts with them, so a button is reused instead of redrawn.
 
 <p align="center">
-  <img src="docs/images/components-light.png" alt="Text input recipe specimens in the light theme" width="49%">
+  <img src="docs/images/components-light.png" alt="Component recipes in the light theme" width="49%">
   <img src="docs/images/components-dark.png" alt="The same specimens in the dark theme" width="49%">
 </p>
 

@@ -18,6 +18,7 @@
 
 use loom::core::aggregate::{build_tokens, AggregatedTokens, Harvest};
 use loom::core::code_extract::{extract_from_files, render_extracted_tokens_css};
+use loom::core::components::{Component, ComponentManifest, ComponentSet, ComponentSpec};
 use loom::core::conformance::{check_artifact_strict, CheckReport};
 use loom::core::gallery::{render_gallery, GalleryCandidate};
 use loom::core::styleguide::{render_artboard, render_style_guide, RuleDisplay, StyleGuideInput};
@@ -65,6 +66,7 @@ fn guide_html<'a>(
     render_style_guide(&StyleGuideInput {
         slug,
         name,
+        description: None,
         provenance,
         tokens_css,
         token_doc,
@@ -370,6 +372,53 @@ fn penny_style_guide_and_artboard_are_strict_clean() {
 }
 
 #[test]
+fn recipe_root_aliases_are_scoped_and_still_checked() {
+    let css = penny_css();
+    let doc = parse_tokens_css(css);
+    let spec = ComponentSpec {
+        name: "button".into(),
+        title: "Button".into(),
+        summary: "Save changes.".into(),
+        ..Default::default()
+    };
+    let set = ComponentSet {
+        manifest: ComponentManifest {
+            version: 1,
+            prefix: None,
+            canvas: None,
+            source: None,
+            components: vec![spec.clone()],
+        },
+        components: vec![Component {
+            spec,
+            css: ":root { --action: var(--color-primary); } .button { background: var(--action); }"
+                .into(),
+            html: r#"<button class="button">Save</button>"#.into(),
+        }],
+    };
+    let html = render_style_guide(&StyleGuideInput {
+        slug: "penny",
+        name: "Penny",
+        description: None,
+        provenance: "",
+        tokens_css: css,
+        token_doc: &doc,
+        check_pass: None,
+        do_rules: &[],
+        dont_rules: &[],
+        font_weights: &[],
+        components: Some(&set),
+    });
+    assert!(html.contains(":scope { --action: var(--color-primary); }"));
+    assert_strict_clean("recipe aliases", &check_artifact_strict(&html, css));
+    let broken = html.replace("--action: var(--color-primary)", "--action: #123abc");
+    assert!(check_artifact_strict(&broken, css)
+        .violations
+        .iter()
+        .any(|v| v.value == "#123abc"));
+}
+
+#[test]
 fn merged_light_and_dark_style_guide_is_strict_clean() {
     let light_agg = build_tokens(&harvest_fixture());
     let light_css = render_tokens_css(&light_agg);
@@ -442,13 +491,25 @@ fn merged_light_and_dark_style_guide_is_strict_clean() {
 
     assert!(html.contains("data-theme=\"light\""));
     assert!(html.contains("sg-theme-toggle"));
-    assert!(html.contains("system ships dark tokens"));
+    assert!(html.contains("Light and dark"));
     assert!(html.contains("[data-theme=\"dark\"]"));
     assert!(html.contains("--color-accent-1: #788cff;"));
     assert!(html.contains("--color-accent-1: #635bff;"));
 
     let report = check_artifact_strict(&html, &merged);
     assert_strict_clean("merged light/dark style guide", &report);
+
+    // The browser starts on Overview. Invisible colors still belong to the gate.
+    let broken = html.replacen(
+        r#"id="palette""#,
+        r#"id="palette" style="color: #123abc""#,
+        1,
+    );
+    let report = check_artifact_strict(&broken, &merged);
+    assert!(report
+        .violations
+        .iter()
+        .any(|v| v.rule == "off-system-color" && v.value == "#123abc"));
 }
 
 #[test]

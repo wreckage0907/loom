@@ -138,6 +138,8 @@ pub struct LexedCss {
     pub declarations: Vec<CssDeclaration>,
     pub standalone_comments: Vec<CssComment>,
     pub conditions: Vec<AtRuleCondition>,
+    /// Bare `:root` selectors in source order, excluding surrounding trivia.
+    pub root_selectors: Vec<Span>,
 }
 
 /// A raw CSS region with a line anchor, used by pattern rules.
@@ -349,7 +351,6 @@ fn condition_at_rule(text: &str) -> Option<(ConditionAtRule, usize)> {
     None
 }
 
-/// Record the condition of an `@media` / `@container` prelude at `lo..hi`.
 /// First non-filler, non-comment index in `lo..hi`, so ordinary selectors
 /// never pay for a stripped prelude string.
 fn first_prelude_content(src: &Source, lo: usize, hi: usize) -> Option<usize> {
@@ -369,20 +370,25 @@ fn first_prelude_content(src: &Source, lo: usize, hi: usize) -> Option<usize> {
     None
 }
 
-fn record_condition(src: &Source, lo: usize, hi: usize, out: &mut LexedCss) {
+fn record_prelude(src: &Source, lo: usize, hi: usize, out: &mut LexedCss) {
     let Some(first) = first_prelude_content(src, lo, hi) else {
         return;
     };
-    if src.chars[first] != '@' {
+    if !matches!(src.chars[first], '@' | ':') {
         return;
     }
     let Some((at, end, stripped)) = condition_text(src, lo, hi) else {
         return;
     };
-    if src.chars[at] != '@' {
+    let text = stripped.trim_matches(is_prelude_filler);
+    if text.eq_ignore_ascii_case(":root") {
+        out.root_selectors.push(Span {
+            start: src.byte(at),
+            end: src.byte(end),
+            line: src.line(at),
+        });
         return;
     }
-    let text = stripped.trim_matches(is_prelude_filler);
     let Some((at_rule, keyword_len)) = condition_at_rule(text) else {
         return;
     };
@@ -447,7 +453,7 @@ fn parse_block(src: &Source, lo: usize, hi: usize, out: &mut LexedCss) {
             continue;
         }
         if src.chars[i] == '{' {
-            record_condition(src, seg_start, i, out);
+            record_prelude(src, seg_start, i, out);
             let close = match_brace(src, i, hi);
             parse_body(src, i + 1, close.min(hi), out, StyleContext::StyleBlock);
             i = if close < hi { close + 1 } else { hi };
@@ -508,7 +514,7 @@ fn parse_body(src: &Source, lo: usize, hi: usize, out: &mut LexedCss, context: S
             '{' if paren == 0 => {
                 // Nested block (e.g. @media / @keyframes): the preceding text
                 // is a selector, not a declaration.
-                record_condition(src, seg_start, i, out);
+                record_prelude(src, seg_start, i, out);
                 let close = match_brace(src, i, hi);
                 parse_body(src, i + 1, close.min(hi), out, context);
                 i = if close < hi { close + 1 } else { hi };
@@ -1756,6 +1762,19 @@ mod tests {
             .iter()
             .map(|d| (d.prop.clone(), d.value.clone()))
             .collect()
+    }
+
+    #[test]
+    fn only_bare_root_rules_have_root_selector_spans() {
+        let css = r#"/* :root {} */ :root /* base */ { --label: ":root {"; }
+            @media print { :ROOT { --ink: var(--text); } }
+            :root .child, [title=":root"] { color: var(--ink); }"#;
+        let selectors: Vec<_> = lex_css(css)
+            .root_selectors
+            .iter()
+            .map(|span| &css[span.start..span.end])
+            .collect();
+        assert_eq!(selectors, [":root", ":ROOT"]);
     }
 
     #[test]

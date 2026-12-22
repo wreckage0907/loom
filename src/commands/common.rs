@@ -305,6 +305,7 @@ pub(crate) fn write_style_guide(
         render_style_guide(&StyleGuideInput {
             slug,
             name: &cfg.name,
+            description: cfg.description.as_deref(),
             provenance: &provenance,
             tokens_css: &tokens_css,
             token_doc: &token_doc,

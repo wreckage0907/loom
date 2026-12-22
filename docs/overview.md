@@ -3,10 +3,24 @@
 A small Rust CLI with three faces:
 
 - **Terminal**: a two-pane menu of your artifacts. Categories are on the left: design systems, artboards, docs, diagrams, other. The artifacts are on the right. `/` fuzzy-searches them, and `Enter` opens one in the browser. It lists and launches, nothing else.
-- **Browser**: every artifact is one HTML page. A design system opens as its rendered style guide: palette with swatches, hex and usage; typography at real sizes; spacing and radii; live components built from the tokens; and a light/dark toggle.
+- **Browser** — every artifact is one HTML page. A design system opens on Overview in a searchable, offline style guide.
 - **Agents** — strict, deterministic subcommands (`context`, `check`, `rules`, `--json`, exit codes `0–4`) so coding agents can scaffold, gate, and compare systems without reading prose.
 
 Every design system lives in a global `~/.loom/` store. Nothing is written inside your repos.
+
+## Browse a design system
+
+Choose a system in the terminal or run `loom open <slug>`. Overview shows where the snapshot came from, the themes it supports, the check result at generation time and a sample of the rules. A dark preview on a light-only system uses Loom's viewer colors.
+
+Search the sidebar for a section, then press Tab and Enter to open it. On a phone, open **Sections** first. Escape clears the filter without changing the page. Choose **Colors** for swatches, **Components** for individual recipes or **Rules** for all conventions and the viewer's exception legend.
+
+![Colors in the phone layout](images/guide-phone.png)
+
+Bookmark a section or recipe in the local file. Back, Forward and reload work offline. Printing or disabling JavaScript shows all sections together.
+
+The file is a snapshot. To update an older guide after upgrading Loom, run `loom open <slug> --regenerate`. Add `--no-open` to rebuild without launching the browser.
+
+## Terminal menu
 
 ```text
 $ loom

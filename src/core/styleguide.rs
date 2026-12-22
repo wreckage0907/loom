@@ -35,6 +35,7 @@ pub struct RuleDisplay {
 pub struct StyleGuideInput<'a> {
     pub slug: &'a str,
     pub name: &'a str,
+    pub description: Option<&'a str>,
     /// e.g. `extracted 2d ago · https://stripe.com` or
     /// `imported from ~/.design-studio/penny`.
     pub provenance: &'a str,
@@ -358,17 +359,14 @@ fn render_palette_section(doc: &TokenDocument) -> String {
 
     let count: usize = groups.iter().map(|(_, entries)| entries.len()).sum();
     let mut html = String::new();
-    html.push_str("<section class=\"sg-section\" id=\"palette\"><div class=\"sg-section-head\"><h2 class=\"sg-section-title\">Palette</h2>");
     let _ = write!(
         html,
-        "<span class=\"sg-section-note\">{} color tokens · any prefix · alpha on a checkerboard</span></div>",
+        "<span class=\"sg-section-note\">{} color tokens · any prefix · alpha on a checkerboard</span>",
         count
     );
 
     if count == 0 {
-        html.push_str(
-            "<p class=\"sg-empty\">No color tokens were parsed from this system.</p></section>",
-        );
+        html.push_str("<p class=\"sg-empty\">No color tokens were parsed from this system.</p>");
         return html;
     }
 
@@ -388,7 +386,6 @@ fn render_palette_section(doc: &TokenDocument) -> String {
         html.push_str("</div></div>");
     }
 
-    html.push_str("</section>");
     html
 }
 
@@ -612,7 +609,7 @@ fn render_typography_section(input: &StyleGuideInput<'_>) -> String {
         .cloned();
 
     let mut html = String::new();
-    html.push_str("<section class=\"sg-section\" id=\"typography\"><div class=\"sg-section-head\"><h2 class=\"sg-section-title\">Typography</h2><span class=\"sg-section-note\">real sizes · extracted weights rendered</span></div>");
+    html.push_str("<span class=\"sg-section-note\">real sizes · extracted weights rendered</span>");
 
     if families.is_empty() {
         let _ = write!(
@@ -688,7 +685,6 @@ fn render_typography_section(input: &StyleGuideInput<'_>) -> String {
         "<div class=\"sg-group\"><div class=\"sg-group-head\"><h3 class=\"sg-subtitle\">Mono</h3><span class=\"sg-group-note\">figures &amp; code</span></div><div class=\"sg-type-row\"><div class=\"sg-type-meta\"><span class=\"sg-role\">Mono</span>{mono_meta}</div><div class=\"{mono_class}\"{mono_style}>const total = 12480.55; // tabular</div></div></div>"
     );
 
-    html.push_str("</section>");
     html
 }
 
@@ -732,7 +728,7 @@ fn render_spacing_radii_section(doc: &TokenDocument) -> String {
         .collect();
 
     let mut html = String::new();
-    html.push_str("<section class=\"sg-section\" id=\"spacing\"><div class=\"sg-section-head\"><h2 class=\"sg-section-title\">Spacing &amp; Radii</h2><span class=\"sg-section-note\">proportional bars · real corner shapes</span></div>");
+    html.push_str("<span class=\"sg-section-note\">proportional bars · real corner shapes</span>");
 
     html.push_str("<div class=\"sg-group\"><div class=\"sg-group-head\"><h3 class=\"sg-subtitle\">Spacing</h3><span class=\"sg-group-note\">one bar per token</span></div>");
     if spacing.is_empty() {
@@ -768,7 +764,7 @@ fn render_spacing_radii_section(doc: &TokenDocument) -> String {
         }
         html.push_str("</div>");
     }
-    html.push_str("</div></section>");
+    html.push_str("</div>");
     html
 }
 
@@ -787,7 +783,7 @@ fn render_elevation_motion_section(doc: &TokenDocument) -> String {
     }
 
     let mut html = String::new();
-    html.push_str("<section class=\"sg-section\" id=\"elevation\"><div class=\"sg-section-head\"><h2 class=\"sg-section-title\">Elevation &amp; Motion</h2><span class=\"sg-section-note\">shadows rendered · motion tokens listed</span></div>");
+    html.push_str("<span class=\"sg-section-note\">shadows rendered · motion tokens listed</span>");
 
     if !shadows.is_empty() {
         html.push_str("<div class=\"sg-group\"><div class=\"sg-group-head\"><h3 class=\"sg-subtitle\">Elevation</h3><span class=\"sg-group-note\">each box uses the token shadow</span></div><div class=\"sg-shadows\">");
@@ -816,7 +812,6 @@ fn render_elevation_motion_section(doc: &TokenDocument) -> String {
         html.push_str("</div></div>");
     }
 
-    html.push_str("</section>");
     html
 }
 
@@ -1050,7 +1045,7 @@ fn render_component_vars(doc: &TokenDocument) -> String {
 }
 
 fn render_components_section() -> String {
-    r#"<section class="sg-section" id="components"><div class="sg-section-head"><h2 class="sg-section-title">Live components</h2><span class="sg-section-note">rendered strictly from the system's resolved CSS variables</span></div>
+    r#"<span class="sg-section-note">rendered strictly from the system's resolved CSS variables</span>
 <div class="sg-preview">
   <div class="pv-row">
     <button class="pv-btn pv-btn-primary" type="button">Primary action</button>
@@ -1070,8 +1065,7 @@ fn render_components_section() -> String {
     <div class="pv-card-value">$12,480.55</div>
     <div class="pv-card-meta">+ $320.10 this month</div>
   </div>
-</div>
-</section>"#
+</div>"#
         .to_string()
 }
 
@@ -1099,7 +1093,7 @@ fn render_recipes_section(set: &ComponentSet) -> String {
         .unwrap_or_default();
     let _ = write!(
         html,
-        "<section class=\"sg-section\" id=\"components\"><div class=\"sg-section-head\"><h2 class=\"sg-section-title\">Components</h2><span class=\"sg-section-note\">{} recipes{source} · reuse, don't rebuild</span></div>\n<nav class=\"sg-comp-index\">",
+        "<span class=\"sg-section-note\">{} recipes{source} · reuse, don't rebuild</span>\n<nav class=\"sg-comp-index\" aria-label=\"Recipes\">",
         set.components.len()
     );
     for component in &set.components {
@@ -1117,7 +1111,7 @@ fn render_recipes_section(set: &ComponentSet) -> String {
         let name = esc(&spec.name);
         let _ = write!(
             html,
-            "<article class=\"sg-comp\" id=\"component-{name}\"><div class=\"sg-comp-head\"><h3 class=\"sg-comp-title\">{}</h3>",
+            "<article class=\"sg-comp\" id=\"component-{name}\" tabindex=\"-1\"><div class=\"sg-comp-head\"><h3 class=\"sg-comp-title\">{}</h3>",
             esc(&spec.title)
         );
         if let Some(root) = &spec.root {
@@ -1158,13 +1152,20 @@ fn render_recipes_section(set: &ComponentSet) -> String {
         }
         html.push_str("</article>\n");
     }
-    html.push_str("</section>");
     html
 }
 
 /// Recipe CSS plus the optional specimen canvas (a token, never a literal).
 fn recipes_css(set: &ComponentSet) -> String {
-    let mut css = sanitize_style_payload(&set.bundle_css());
+    // The document root is outside @scope. Put recipe aliases on each specimen instead.
+    let mut bundle = set.bundle_css();
+    for span in lex_css(&bundle).root_selectors.iter().rev() {
+        bundle.replace_range(span.start..span.end, ":scope");
+    }
+    let mut css = format!(
+        "@scope (.sg-specimen) {{\n{}\n}}\n",
+        sanitize_style_payload(&bundle)
+    );
     if let Some(canvas) = set
         .manifest
         .canvas
@@ -1207,7 +1208,7 @@ fn render_rule_card(title: &str, modifier: &str, rules: &[RuleDisplay], empty: &
 
 fn render_rules_section(do_rules: &[RuleDisplay], dont_rules: &[RuleDisplay]) -> String {
     format!(
-        "<section class=\"sg-section\" id=\"rules\"><div class=\"sg-section-head\"><h2 class=\"sg-section-title\">Rules</h2><span class=\"sg-section-note\">merged from builtin → global → system YAML</span></div><div class=\"sg-rules\">{}{}</div></section>",
+        "<span class=\"sg-section-note\">merged from builtin → global → system YAML</span><div class=\"sg-rules\">{}{}</div>",
         render_rule_card("Do", "do", do_rules, "No Do rules declared."),
         render_rule_card("Don't", "dont", dont_rules, "No Don't rules declared.")
     )
@@ -1216,13 +1217,13 @@ fn render_rules_section(do_rules: &[RuleDisplay], dont_rules: &[RuleDisplay]) ->
 const STYLEGUIDE_CHROME_CSS: &str = r##"
 /* ---- loom style-guide chrome (review surface, not the system) ---- */
 :root {
-  --sg-canvas: #faf7f2;
+  --sg-canvas: #fcfcfb;
   --sg-surface: #ffffff;
-  --sg-surface-alt: #f3efe8;
-  --sg-border: #e6dfd3;
-  --sg-ink: #2c2a26;
-  --sg-ink-2: #57534c;
-  --sg-ink-3: #8a857c;
+  --sg-surface-alt: #efefed;
+  --sg-border: #dededb;
+  --sg-ink: #202120;
+  --sg-ink-2: #484946;
+  --sg-ink-3: #646560;
   --sg-accent: #d97706;
   --sg-accent-hover: #b45309;
   --sg-accent-soft: #fef3c7;
@@ -1241,14 +1242,15 @@ const STYLEGUIDE_CHROME_CSS: &str = r##"
   --sg-pad: 12px;
   --sg-pad-lg: 16px;
 }
-[data-theme="dark"] {
-  --sg-canvas: #16130e;
-  --sg-surface: #201c15;
-  --sg-surface-alt: #2a241b;
-  --sg-border: #352e23;
-  --sg-ink: #f5efe6;
-  --sg-ink-2: #c8bfb0;
-  --sg-ink-3: #938a7b;
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --sg-canvas: #151515;
+  --sg-surface: #1b1b1b;
+  --sg-surface-alt: #2c2c2c;
+  --sg-border: #363636;
+  --sg-ink: #f3f3f2;
+  --sg-ink-2: #cececb;
+  --sg-ink-3: #a8a8a4;
   --sg-accent: #f59e0b;
   --sg-accent-hover: #fbbf24;
   --sg-accent-soft: #3a2c17;
@@ -1257,29 +1259,58 @@ const STYLEGUIDE_CHROME_CSS: &str = r##"
   --sg-positive-soft: #1c3326;
   --sg-negative: #f87171;
   --sg-negative-soft: #3a1d1d;
-  --sg-checker-a: #2a241b;
-  --sg-checker-b: #201c15;
+  --sg-checker-a: #2c2c2c;
+  --sg-checker-b: #1b1b1b;
 }
 * { box-sizing: border-box; }
 html { -webkit-text-size-adjust: 100%; }
 body { margin: 0; background: var(--sg-canvas); color: var(--sg-ink);
-  font-family: var(--sg-font-body); font-size: 15px; line-height: 1.55;
-  transition: background 160ms ease, color 160ms ease; }
-button { font: inherit; }
-.sg-shell { max-width: 1120px; margin: 0 auto; padding: 32px 28px 48px; }
-.sg-header { display: flex; flex-wrap: wrap; align-items: flex-start;
-  justify-content: space-between; gap: 20px; padding-bottom: 20px;
-  border-bottom: 1px solid var(--sg-border); }
-.sg-brand { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
-.sg-brand-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
-.sg-name { font-size: 28px; line-height: 1.15; letter-spacing: -0.02em;
-  margin: 0; font-weight: 700; overflow-wrap: anywhere; }
-.sg-slug { font-family: var(--sg-font-mono); font-size: 12px;
-  background: var(--sg-surface-alt); border: 1px solid var(--sg-border);
-  border-radius: 999px; padding: 3px 10px; color: var(--sg-ink-2); }
-.sg-prov { color: var(--sg-ink-3); font-size: 13px; margin: 0;
-  max-width: 640px; overflow-wrap: anywhere; }
-.sg-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  font-family: var(--sg-font-body-fallback); font-size: 15px; line-height: 1.55; }
+.sg-shell { display: grid; grid-template-columns: 256px minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr); height: 100vh; height: 100dvh; }
+.sg-shell :focus-visible { outline: 2px solid var(--sg-accent-hover); outline-offset: 2px; }
+.sg-header, .sg-nav { background: var(--sg-surface); }
+.sg-header { grid-column: 1 / -1; display: flex; align-items: center;
+  gap: 12px; padding: 12px 20px; border-bottom: 1px solid var(--sg-border); }
+.sg-brand { font-size: 21px; font-weight: 700; letter-spacing: -0.05em;
+  padding-right: 16px; border-right: 1px solid var(--sg-border); }
+.sg-name { margin: 0; font-size: 16px; font-weight: 600; overflow: hidden;
+  white-space: nowrap; text-overflow: ellipsis; }
+.sg-slug { font-size: 12px; color: var(--sg-ink-3); overflow-wrap: anywhere; }
+.sg-nav { padding: 20px 12px; border-right: 1px solid var(--sg-border); overflow: auto; }
+.sg-nav svg, .sg-source svg { width: 18px; height: 18px; flex: none; fill: none;
+  stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.sg-links a, .sg-search, #sg-picker { align-items: center; gap: 10px;
+  padding: 10px 12px; border-radius: 8px; font-size: 14px; color: var(--sg-ink-2); }
+.sg-links a:not([hidden]) { display: flex; text-decoration: none; }
+.sg-links a:hover { background: var(--sg-canvas); color: var(--sg-ink); }
+.sg-links a[aria-current] { background: var(--sg-surface-alt); color: var(--sg-ink); font-weight: 600; }
+.sg-links a[aria-current]::after { content: ""; margin-left: auto; width: 6px;
+  height: 6px; border-radius: 50%; background: var(--sg-accent); }
+.sg-nav .sg-empty { padding: 0 12px; }
+.sg-search, #sg-picker, .sg-toggle { display: none; }
+.sg-ready .sg-search { display: flex; margin-bottom: 16px; background: var(--sg-canvas);
+  border: 1px solid var(--sg-border); color: var(--sg-ink-3); }
+.sg-search:focus-within { outline: 2px solid var(--sg-accent-hover); }
+.sg-search input { width: 100%; min-width: 0; padding: 0; background: none;
+  border: 0; font: inherit; color: var(--sg-ink); }
+.sg-search input::placeholder { color: var(--sg-ink-3); }
+.sg-search input:focus-visible { outline: none; }
+.sg-source { display: flex; gap: 12px; padding: 16px; background: var(--sg-surface);
+  border-radius: 12px; border: 1px solid var(--sg-border); color: var(--sg-ink-2); font-size: 14px; }
+.sg-source svg { margin-top: 2px; color: var(--sg-ink-3); }
+.sg-source code { background: var(--sg-surface-alt); padding: 2px 4px; border-radius: 4px; }
+.sg-intro h3, .sg-conventions h3 { font-size: 20px; margin: 0; }
+.sg-description { max-width: 720px; margin: 6px 0 0; font-size: 16px; color: var(--sg-ink-2); }
+.sg-facts { display: flex; flex-wrap: wrap; gap: 16px 40px; margin: 0;
+  padding: 18px 0; border-block: 1px solid var(--sg-border); }
+.sg-facts dt { font-size: 13px; color: var(--sg-ink-3); }
+.sg-facts dd { margin: 6px 0 0; font-size: 14px; }
+.sg-conventions ul { margin: 16px 0; padding: 0; color: var(--sg-ink-2); }
+.sg-conventions li { display: grid; grid-template-columns: 56px 1fr; gap: 12px; margin-bottom: 12px; }
+.sg-conventions strong { align-self: start; text-align: center; padding: 2px 0;
+  background: var(--sg-surface-alt); border-radius: 6px; font-size: 12px; }
+.sg-conventions a { color: var(--sg-accent-ink); text-underline-offset: 4px; }
 .sg-pill { display: inline-flex; align-items: center; gap: 6px;
   font-family: var(--sg-font-mono); font-size: 12px; padding: 4px 10px;
   border-radius: 999px; border: 1px solid var(--sg-border);
@@ -1291,22 +1322,18 @@ button { font: inherit; }
 .sg-pill-none { color: var(--sg-ink-3); }
 .sg-dot { width: 8px; height: 8px; border-radius: 999px;
   background: currentColor; display: inline-block; }
-.sg-toggle { display: inline-flex; align-items: center; gap: 6px;
-  font-size: 13px; padding: 6px 14px; border-radius: 999px;
+.sg-ready .sg-toggle { display: inline-flex; margin-left: auto; flex: none;
+  font: inherit; font-size: 14px; padding: 6px 14px; border-radius: 8px;
   border: 1px solid var(--sg-border); background: var(--sg-surface);
   color: var(--sg-ink); cursor: pointer; }
 .sg-toggle:hover { border-color: var(--sg-accent); color: var(--sg-accent-ink); }
-.sg-theme-note { font-family: var(--sg-font-mono); font-size: 11px;
-  color: var(--sg-ink-3); }
-.sg-main { display: flex; flex-direction: column; gap: 40px; padding-top: 32px; }
-.sg-section { display: flex; flex-direction: column; gap: 16px; }
-.sg-section-head { display: flex; flex-wrap: wrap; align-items: baseline;
-  justify-content: space-between; gap: 8px; padding-bottom: 8px;
-  border-bottom: 1px solid var(--sg-border); }
-.sg-section-title { font-size: 12px; font-weight: 700; letter-spacing: 0.09em;
-  text-transform: uppercase; color: var(--sg-ink-3); margin: 0; }
-.sg-section-note { font-family: var(--sg-font-mono); font-size: 12px;
-  color: var(--sg-ink-3); }
+.sg-main { overflow: auto; padding: 0 5%; overflow-wrap: anywhere; }
+.sg-section { display: flex; flex-direction: column; gap: 24px;
+  max-width: 1040px; margin: auto; padding: 36px 0 56px; }
+.sg-section-title { font: 500 36px/1.2 Georgia, serif; letter-spacing: -0.02em;
+  margin: 0; width: fit-content; }
+.sg-section-note { font-size: 14px; color: var(--sg-ink-3);
+  margin-top: -12px; padding-bottom: 16px; border-bottom: 1px solid var(--sg-border); }
 .sg-group { display: flex; flex-direction: column; gap: 10px; }
 .sg-group-head { display: flex; flex-wrap: wrap; align-items: baseline;
   justify-content: space-between; gap: 8px; }
@@ -1491,13 +1518,10 @@ button { font: inherit; }
   transform: translateY(6px); transition: opacity 160ms ease, transform 160ms ease;
   z-index: 20; max-width: 420px; overflow-wrap: anywhere; }
 .sg-toast.is-on { opacity: 1; transform: translateY(0); }
-.sg-footer { margin-top: 28px; display: flex; flex-wrap: wrap;
-  justify-content: space-between; gap: 12px; font-family: var(--sg-font-mono);
-  font-size: 11px; color: var(--sg-ink-3); }
 .sg-chrome-legend { margin-top: 40px; padding-top: 20px;
   border-top: 1px solid var(--sg-border); font-size: 12px;
   color: var(--sg-ink-3); }
-.sg-chrome-legend h2 { font-size: 12px; font-weight: 700;
+.sg-chrome-legend h3 { font-size: 12px; font-weight: 700;
   letter-spacing: 0.09em; text-transform: uppercase; margin: 0 0 6px;
   color: var(--sg-ink-3); }
 .sg-chrome-legend p { margin: 0 0 10px; max-width: 860px; }
@@ -1509,11 +1533,37 @@ button { font: inherit; }
 .sg-legend-values code { font-family: var(--sg-font-mono); font-size: 10px;
   background: var(--sg-surface-alt); border: 1px solid var(--sg-border);
   padding: 1px 6px; border-radius: 4px; color: var(--sg-ink-2); }
-@media (max-width: 760px) {
-  .sg-shell { padding: 20px 16px 32px; }
+@media screen {
+  .sg-ready .sg-main > .sg-section:not(.sg-active) { display: none; }
+}
+@media screen and (max-width: 760px) {
+  .sg-shell { display: flex; flex-direction: column; }
+  .sg-header { flex: none; padding: 10px 16px; }
+  .sg-slug { display: none; }
+  .sg-nav { padding: 8px 16px; border: 0; border-bottom: 1px solid var(--sg-border);
+    max-height: 55%; flex: none; }
+  .sg-ready #sg-picker { display: flex; width: 100%; font-family: inherit;
+    cursor: pointer; border: 0; background: var(--sg-surface-alt); }
+  #sg-picker::after { content: "⌄"; margin-left: auto; }
+  #sg-picker[aria-expanded="true"]::after { transform: rotate(180deg); }
+  .sg-ready #sg-picker[aria-expanded="false"] + #sg-menu { display: none; }
+  #sg-menu { padding: 8px 0; }
+  .sg-search input { font-size: 16px; }
+  .sg-main { flex: 1; padding: 0 16px; }
+  .sg-section { gap: 20px; padding-top: 24px; }
+  .sg-section-title { font-size: 30px; }
+  .sg-preview, .sg-specimen { padding: 16px; }
+  .pv-input { min-width: 0; }
   .sg-type-row, .sg-weight-row { grid-template-columns: minmax(0, 1fr); gap: 6px; }
   .sg-rules { grid-template-columns: minmax(0, 1fr); }
   .sg-bar-row { grid-template-columns: 120px minmax(0, 1fr) 56px; }
+}
+@media print {
+  .sg-shell, .sg-main, .sg-section, .sg-group, .sg-comp { display: block; height: auto; overflow: visible; }
+  .sg-nav, .sg-ready .sg-toggle, .sg-toast { display: none; }
+  .sg-section > * { margin: 12px 0; }
+  .sg-swatch, .sg-rule, .sg-type-row { break-inside: avoid; }
+  .sg-shell { print-color-adjust: exact; background: var(--sg-canvas); }
 }
 "##;
 
@@ -1535,9 +1585,78 @@ const STYLEGUIDE_LIGHT_ONLY_DARK_CSS: &str = r#"
 }
 "#;
 
-const TOGGLE_SCRIPT: &str = r#"
+const GUIDE_SCRIPT: &str = r#"
 (function () {
   var root = document.documentElement;
+  const main = document.querySelector('.sg-main');
+  const sections = Array.from(main.children);
+  // Specimen HTML can contain its own IDs, including "rules" or another recipe's ID.
+  const recipes = Array.from(main.querySelectorAll(':scope > #components > .sg-comp'));
+  const nav = document.querySelector('.sg-nav');
+  const links = nav.querySelectorAll('.sg-links a');
+  const picker = nav.querySelector('#sg-picker');
+  const search = nav.querySelector('input');
+  const empty = nav.querySelector('[role=status]');
+
+  function filter() {
+    const query = search.value.trim().toLowerCase();
+    let matches = 0;
+    for (const link of links) {
+      link.hidden = !link.textContent.toLowerCase().includes(query);
+      if (!link.hidden) matches++;
+    }
+    empty.textContent = matches ? '' : 'No matching sections. Clear search with Escape.';
+  }
+  function clearSearch() {
+    search.value = '';
+    filter();
+  }
+  search.addEventListener('input', filter);
+  picker.addEventListener('click', () => {
+    const open = picker.getAttribute('aria-expanded') !== 'true';
+    picker.setAttribute('aria-expanded', String(open));
+    if (open) search.focus();
+  });
+  nav.addEventListener('keydown', event => {
+    if (event.key !== 'Escape') return;
+    event.preventDefault();
+    if (search.value) {
+      clearSearch();
+      search.focus();
+    } else if (picker.getAttribute('aria-expanded') === 'true') {
+      picker.setAttribute('aria-expanded', 'false');
+      picker.focus();
+    }
+  });
+
+  function navigate(moveFocus) {
+    const id = location.hash.slice(1);
+    const recipe = recipes.find(article => article.id === id);
+    const active = recipe ? recipe.parentElement : sections.find(section => section.id === id) || sections[0];
+    for (const section of sections) section.classList.toggle('sg-active', section === active);
+    for (const link of links) {
+      if (link.hash === '#' + active.id) {
+        link.setAttribute('aria-current', 'page');
+        picker.querySelector('span').textContent = link.textContent;
+      } else {
+        link.removeAttribute('aria-current');
+      }
+    }
+    clearSearch();
+    picker.setAttribute('aria-expanded', 'false');
+    root.classList.add('sg-ready');
+    if (moveFocus) (recipe || active.firstElementChild).focus({preventScroll: true});
+    if (recipe) recipe.scrollIntoView();
+    else main.scrollTop = 0;
+  }
+  window.addEventListener('hashchange', () => navigate(true));
+  // Selecting the current section again doesn't fire hashchange.
+  nav.addEventListener('click', event => {
+    const link = event.target.closest('a');
+    if (link && link.hash === location.hash) navigate(true);
+  });
+  navigate(Boolean(location.hash));
+
   var button = document.getElementById('sg-theme-toggle');
   var toast = document.getElementById('sg-toast');
   var timer = null;
@@ -1607,6 +1726,49 @@ fn check_pill(check_pass: Option<bool>) -> String {
     }
 }
 
+fn overview(input: &StyleGuideInput<'_>) -> String {
+    let name = esc(input.name);
+    let slug = esc(input.slug);
+    let provenance = esc(input.provenance);
+    let check = check_pill(input.check_pass);
+    let description = input
+        .description
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| format!("<p class=\"sg-description\">{}</p>", esc(s)))
+        .unwrap_or_default();
+    let mut tokens = format!("{} light", input.token_doc.light.len());
+    let themes = if input.token_doc.has_dark() {
+        let _ = write!(tokens, " · {} dark", input.token_doc.dark.len());
+        "Light and dark"
+    } else {
+        "Light only · dark preview"
+    };
+    let mut html = format!(
+        r##"<div class="sg-source">
+<svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-9v.5"/></svg>
+<div>Offline snapshot · {provenance}<br>Rebuild with <code>loom open {slug} --regenerate</code> after editing the system.</div></div>
+<div class="sg-intro"><h3>{name}</h3>{description}</div>
+<dl class="sg-facts"><div><dt>Themes</dt><dd>{themes}</dd></div>
+<div><dt>Tokens</dt><dd>{tokens}</dd></div>
+<div><dt>At generation</dt><dd>{check}</dd></div></dl>"##
+    );
+
+    if !input.do_rules.is_empty() || !input.dont_rules.is_empty() {
+        html.push_str("<div class=\"sg-conventions\"><h3>Conventions</h3><ul>");
+        for (label, rules) in [("Do", input.do_rules), ("Don't", input.dont_rules)] {
+            for rule in rules.iter().take(2) {
+                let _ = write!(
+                    html,
+                    "<li><strong>{label}</strong><span>{}</span></li>",
+                    esc(&rule.text)
+                );
+            }
+        }
+        html.push_str("</ul><a href=\"#rules\">View all rules →</a></div>");
+    }
+    html
+}
+
 /// Render a complete, self-contained style-guide HTML document.
 pub fn render_style_guide(input: &StyleGuideInput<'_>) -> String {
     let tokens_css = sanitize_style_payload(input.tokens_css);
@@ -1615,71 +1777,129 @@ pub fn render_style_guide(input: &StyleGuideInput<'_>) -> String {
     let manifest = manifest_comment(&chrome_colors, &chrome_lengths, "style-guide chrome");
     let legend = legend_values_html(&chrome_colors, &chrome_lengths, "sg-legend");
 
-    let has_dark = input.token_doc.has_dark();
-    let light_count = input.token_doc.light.len();
-    let dark_count = input.token_doc.dark.len();
-
-    let mut count_note = format!("{light_count} tokens");
-    if dark_count > 0 {
-        let _ = write!(count_note, " · {dark_count} dark");
-    }
-
-    let theme_note = if has_dark {
-        "<span class=\"sg-theme-note\">system ships dark tokens</span>"
-    } else {
-        "<span class=\"sg-theme-note\">dark preview · system is light-only</span>"
-    };
-
-    let palette = render_palette_section(input.token_doc);
-    let typography = render_typography_section(input);
-    let spacing = render_spacing_radii_section(input.token_doc);
-    let elevation = render_elevation_motion_section(input.token_doc);
     let recipes = input.components.filter(|set| !set.components.is_empty());
-    let components = match recipes {
-        Some(set) => render_recipes_section(set),
-        None => render_components_section(),
-    };
+    let components = recipes.map_or_else(render_components_section, render_recipes_section);
     let recipe_css = recipes.map(recipes_css).unwrap_or_default();
-    let rules = render_rules_section(input.do_rules, input.dont_rules);
+    let mut rules = render_rules_section(input.do_rules, input.dont_rules);
+    let _ = write!(
+        rules,
+        r#"<footer class="sg-chrome-legend"><h3>Style-guide chrome legend</h3>
+<p>Loom lists the viewer's own colors and lengths in the <code>gap-manifest</code>. These exceptions let <code>loom check</code> distinguish the viewer from the system's tokens.</p>
+<div class="sg-legend-values">{legend}</div></footer>"#
+    );
+
+    // Keep the original fragment names even where the visible label has changed.
+    let sections = [
+        (
+            "overview",
+            "Overview",
+            "M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14",
+            overview(input),
+        ),
+        (
+            "palette",
+            "Colors",
+            "M12 3a9 9 0 1 0 0 18c4 0-1-6 4-6 8 0 6-12-4-12ZM7 11h1m2-4h1m4 1h1",
+            render_palette_section(input.token_doc),
+        ),
+        (
+            "typography",
+            "Typography",
+            "M9 5h12m-6 0v15M3 11h6m-3 0v9",
+            render_typography_section(input),
+        ),
+        (
+            "spacing",
+            "Spacing & Radii",
+            "M3 5v14m18-14v14M7 12h10m-8-3-3 3 3 3m6-6 3 3-3 3",
+            render_spacing_radii_section(input.token_doc),
+        ),
+        (
+            "elevation",
+            "Elevation & Motion",
+            "M2 8l10-5 10 5-10 5ZM2 12l10 5 10-5M2 16l10 5 10-5",
+            render_elevation_motion_section(input.token_doc),
+        ),
+        (
+            "components",
+            "Components",
+            "M12 2 3 7v10l9 5 9-5V7ZM3 7l9 5 9-5m-9 5v10",
+            components,
+        ),
+        (
+            "rules",
+            "Rules",
+            "M3 6l2 2 4-4m3 2h9M3 16l2 2 4-4m3 2h9",
+            rules,
+        ),
+    ];
+    let mut links = String::new();
+    let mut panels = String::new();
+    for (id, title, icon, body) in sections {
+        if body.is_empty() {
+            continue;
+        }
+        let label = esc(title);
+        let _ = writeln!(
+            links,
+            r##"<a href="#{id}"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="{icon}"/></svg>{label}</a>"##
+        );
+        let _ = writeln!(
+            panels,
+            r#"<section class="sg-section" id="{id}" aria-labelledby="title-{id}"><h2 class="sg-section-title" id="title-{id}" tabindex="-1">{label}</h2>{body}</section>"#
+        );
+    }
 
     let name = esc(input.name);
     let slug = esc(input.slug);
-    let provenance = esc(input.provenance);
-    let check = check_pill(input.check_pass);
-
-    let light_only_css = if has_dark {
+    let light_only_css = if input.token_doc.has_dark() {
         ""
     } else {
         STYLEGUIDE_LIGHT_ONLY_DARK_CSS
     };
     let preview_css = render_component_vars(input.token_doc);
 
-    let mut html = String::with_capacity(24_000 + tokens_css.len());
-    html.push_str("<!doctype html>\n<html lang=\"en\" data-theme=\"light\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n");
-    let _ = write!(
-        html,
-        "<title>{name} — loom style guide</title>\n<style>\n{manifest}{tokens_css}\n{STYLEGUIDE_CHROME_CSS}\n{preview_css}\n{recipe_css}\n{light_only_css}</style>\n</head>\n<body>\n<div class=\"sg-shell\">\n"
-    );
-    html.push_str(
-        "<header class=\"sg-header\">\n<div class=\"sg-brand\">\n<div class=\"sg-brand-row\">",
-    );
-    let _ = write!(
-        html,
-        "<h1 class=\"sg-name\">{name}</h1><code class=\"sg-slug\">{slug}</code></div>\n<p class=\"sg-prov\">{provenance}</p>\n</div>\n"
-    );
-    let _ = write!(
-        html,
-        "<div class=\"sg-controls\">{check}<span class=\"sg-pill\">{count_note}</span><button class=\"sg-toggle\" id=\"sg-theme-toggle\" type=\"button\" aria-pressed=\"false\">☾ Dark</button>{theme_note}</div>\n</header>\n<main class=\"sg-main\">\n{palette}\n{typography}\n{spacing}\n{elevation}\n{components}\n{rules}\n</main>\n"
-    );
-    let _ = writeln!(
-        html,
-        "<footer class=\"sg-footer\"><span>loom · {slug} · browser visual truth</span><span>styled strictly from this system's tokens</span></footer>"
-    );
-    html.push_str("<footer class=\"sg-chrome-legend\"><h2>Style-guide chrome legend</h2><p>These review-surface colors and lengths are declared literally in the <code>gap-manifest</code> at the top of this file and echoed here, so <code>loom check</code> passes in strict mode for any design system. They are loom's own chrome, not system tokens.</p><div class=\"sg-legend-values\">");
-    html.push_str(&legend);
-    html.push_str("</div></footer>\n</div>\n<div class=\"sg-toast\" id=\"sg-toast\" role=\"status\" aria-live=\"polite\"></div>\n");
-    let _ = write!(html, "<script>{TOGGLE_SCRIPT}</script>\n</body>\n</html>\n");
-    html
+    format!(
+        r#"<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{name} — loom style guide</title>
+<style>
+{manifest}{tokens_css}
+{STYLEGUIDE_CHROME_CSS}
+{preview_css}
+{recipe_css}
+{light_only_css}</style>
+</head>
+<body>
+<div class="sg-shell">
+<header class="sg-header">
+<span class="sg-brand">loom</span>
+<h1 class="sg-name">{name}</h1><code class="sg-slug">{slug}</code>
+<button class="sg-toggle" id="sg-theme-toggle" type="button" aria-pressed="false">☾ Dark</button>
+</header>
+<nav class="sg-nav" aria-label="Guide sections">
+<button type="button" id="sg-picker" aria-controls="sg-menu" aria-expanded="false">Sections · <span></span></button>
+<div id="sg-menu">
+<label class="sg-search">
+<svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
+<input type="search" aria-label="Search sections" placeholder="Search sections" autocomplete="off">
+</label>
+<div class="sg-links">{links}</div>
+<div role="status" class="sg-empty"></div>
+</div>
+</nav>
+<main class="sg-main">
+{panels}</main>
+</div>
+<div class="sg-toast" id="sg-toast" role="status" aria-live="polite"></div>
+<script>{GUIDE_SCRIPT}</script>
+</body>
+</html>
+"#
+    )
 }
 
 pub const ARTBOARD_TEMPLATE: &str = include_str!("../../templates/artboard.html");
@@ -1818,6 +2038,7 @@ mod tests {
         StyleGuideInput {
             slug: "penny",
             name: "Penny Personal Finance",
+            description: None,
             provenance: "imported from ~/.design-studio/penny",
             tokens_css: css,
             token_doc: doc,
@@ -1993,6 +2214,41 @@ mod tests {
     }
 
     #[test]
+    fn guide_links_follow_the_sections_in_order() {
+        let doc = parse_tokens_css(PENNY_STYLE);
+        let html = render_style_guide(&penny_input(&doc, PENNY_STYLE, &[], &[], &[]));
+        let links = html
+            .split_once("<div class=\"sg-links\">")
+            .unwrap()
+            .1
+            .split_once("</div>")
+            .unwrap()
+            .0;
+        let mut previous = 0;
+        for id in [
+            "overview",
+            "palette",
+            "typography",
+            "spacing",
+            "elevation",
+            "components",
+            "rules",
+        ] {
+            let href = format!("href=\"#{id}\"");
+            assert_eq!(links.matches(&href).count(), 1);
+            let index = links.find(&href).unwrap();
+            assert!(index > previous);
+            previous = index;
+            assert_eq!(html.matches(&format!(" id=\"{id}\"")).count(), 1);
+        }
+        assert_eq!(links.matches("href=").count(), 7);
+        assert_eq!(html.matches("<section class=\"sg-section\"").count(), 7);
+        assert!(html.contains("</svg>Colors</a>"));
+        assert!(html.contains("aria-controls=\"sg-menu\""));
+        assert!(html.contains("@media print"));
+    }
+
+    #[test]
     fn escapes_hostile_user_text() {
         let doc = parse_tokens_css(PENNY_STYLE);
         let do_rules = vec![RuleDisplay {
@@ -2003,6 +2259,7 @@ mod tests {
         let input = StyleGuideInput {
             slug: "\"><script>alert(1)</script>",
             name: "<script>alert('name')</script>",
+            description: Some("</p><script>description</script>"),
             provenance: "<img src=x onerror=alert(1)> & \"quotes\"",
             tokens_css: PENNY_STYLE,
             token_doc: &doc,
@@ -2017,10 +2274,11 @@ mod tests {
         assert!(html.contains("&lt;script&gt;alert(&#39;name&#39;)&lt;/script&gt;"));
         assert!(html.contains("&lt;/style&gt;&lt;script&gt;alert(&#39;xss&#39;)&lt;/script&gt;"));
         assert!(!html.contains("<script>alert('name')</script>"));
+        assert!(html.contains("&lt;/p&gt;&lt;script&gt;description&lt;/script&gt;"));
         assert!(!html.contains("<img src=x onerror=alert(1)>"));
         assert!(html.contains("&lt;img src=x onerror=alert(1)&gt;"));
         assert!(html.contains("check: —"));
-        // The only executable script is loom's own toggle/copy helper.
+        // The only executable script is Loom's viewer.
         assert_eq!(html.matches("<script>").count(), 1);
     }
 
@@ -2028,7 +2286,7 @@ mod tests {
     fn renders_dark_tokens_and_light_only_preview() {
         let light_only = parse_tokens_css(PENNY_STYLE);
         let html = render_style_guide(&penny_input(&light_only, PENNY_STYLE, &[], &[], &[]));
-        assert!(html.contains("dark preview · system is light-only"));
+        assert!(html.contains("Light only · dark preview"));
         assert!(html.contains(STYLEGUIDE_LIGHT_ONLY_DARK_CSS.trim()));
 
         let with_dark = format!(
@@ -2037,10 +2295,10 @@ mod tests {
         let doc = parse_tokens_css(&with_dark);
         assert!(doc.has_dark());
         let html = render_style_guide(&penny_input(&doc, &with_dark, &[], &[], &[]));
-        assert!(html.contains("system ships dark tokens"));
+        assert!(html.contains("Light and dark"));
         assert!(html.contains("#f5efe6"));
         assert!(html.contains("#16130e"));
-        assert!(!html.contains("dark preview · system is light-only"));
+        assert!(!html.contains("Light only · dark preview"));
     }
 
     #[test]
@@ -2056,6 +2314,7 @@ mod tests {
         let html = render_style_guide(&StyleGuideInput {
             slug: "s",
             name: "S",
+            description: None,
             provenance: "",
             tokens_css: css,
             token_doc: &doc,
