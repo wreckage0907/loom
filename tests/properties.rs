@@ -118,6 +118,39 @@ proptest! {
     #![proptest_config(config())]
 
     #[test]
+    fn palette_has_one_row_per_name_in_either_theme(
+        roles in prop::collection::btree_map("[a-z]{1,8}", 1u8..=3, 1..12)
+    ) {
+        let mut light = String::new();
+        let mut dark = String::new();
+        for (name, themes) in &roles {
+            if themes & 1 != 0 {
+                light.push_str(&format!("--ink-{name}: #123;"));
+            }
+            if themes & 2 != 0 {
+                dark.insert_str(0, &format!("--ink-{name}: #abc;"));
+            }
+        }
+        let css = format!(":root {{{light}}} .dark {{{dark}}}");
+        let doc = parse_tokens_css(&css);
+        let html = render_style_guide(&StyleGuideInput {
+            slug: "demo", name: "Demo", description: None, provenance: "",
+            tokens_css: &css, token_doc: &doc, check_pass: None, do_rules: &[], dont_rules: &[],
+            font_weights: &[], components: None,
+        });
+        prop_assert_eq!(html.matches(r#"<tr id="color"#).count(), roles.len());
+        for (name, themes) in roles {
+            let id = format!(r#"id="color--ink-{name}""#);
+            let row = html.split_once(&id).unwrap().1.split_once("</tr>").unwrap().0;
+            prop_assert_eq!(row.contains("background-color: #123"), themes & 1 != 0);
+            prop_assert_eq!(row.contains("background-color: #abc"), themes & 2 != 0);
+            prop_assert_eq!(row.contains("Inherited"), themes == 1 && doc.has_dark());
+            prop_assert_eq!(row.contains("Dark only"), themes == 2);
+            prop_assert_eq!(row.contains("Override"), themes == 3);
+        }
+    }
+
+    #[test]
     fn guide_metadata_cannot_create_destinations(text in ".{0,60}", motion in any::<bool>()) {
         let css = if motion { ":root { --duration-fast: 140ms; }" } else { ":root {}" };
         let doc = parse_tokens_css(css);

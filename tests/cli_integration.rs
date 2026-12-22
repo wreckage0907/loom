@@ -399,6 +399,37 @@ fn regenerate_replaces_cached_guide_with_offline_sections() {
 }
 
 #[test]
+fn regenerate_compares_colors_by_name_and_preserves_raw_values() {
+    let ws = Workspace::new();
+    ws.init("demo");
+    let system = ws.system_dir("demo");
+    let guide = system.join("style-guide.html");
+    assert!(read(&guide).contains("No dark theme"));
+    fs::write(
+        system.join("tokens.css"),
+        include_str!("fixtures/guide-colors.css"),
+    )
+    .unwrap();
+    let opened = ws.success_json(&["open", "demo", "--regenerate", "--no-open", "--json"]);
+    assert_eq!(opened["check_pass"], true);
+    let html = read(&guide);
+    assert!(html.contains(r##"href="#palette""##));
+    assert!(html.contains(r#"id="color--surface-night""#));
+    assert!(html.contains(r#"data-copy="var(--ink)""#));
+    assert!(html.contains(r#"data-copy="color(display-p3 1 .15 .6)""#));
+    assert!(!html.contains("No dark theme"));
+    ws.run(&[
+        "check",
+        guide.to_str().unwrap(),
+        "--strict",
+        "--system",
+        "demo",
+    ])
+    .assert()
+    .success();
+}
+
+#[test]
 fn open_regenerates_a_checkable_style_guide() {
     let ws = Workspace::new();
     ws.init("demo");

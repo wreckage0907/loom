@@ -419,6 +419,23 @@ fn recipe_root_aliases_are_scoped_and_still_checked() {
 }
 
 #[test]
+fn comparison_tables_are_strict_clean_and_swatches_are_checked() {
+    let css = include_str!("fixtures/guide-colors.css");
+    let doc = parse_tokens_css(css);
+    let html = guide_html("demo", "Demo", "test", css, &doc, &[], &[], &[]);
+    assert!(html.contains("<caption>Surface</caption>"));
+    assert!(html.contains("Unresolved alias"));
+    assert!(html.contains("Unsupported color"));
+    assert_strict_clean("color comparison", &check_artifact_strict(&html, css));
+
+    let broken = html.replace("background-color: #001122", "background-color: #123abc");
+    assert!(check_artifact_strict(&broken, css)
+        .violations
+        .iter()
+        .any(|v| v.rule == "off-system-color" && v.value == "#123abc"));
+}
+
+#[test]
 fn merged_light_and_dark_style_guide_is_strict_clean() {
     let light_agg = build_tokens(&harvest_fixture());
     let light_css = render_tokens_css(&light_agg);
