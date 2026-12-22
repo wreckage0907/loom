@@ -1157,9 +1157,14 @@ fn render_recipes_section(set: &ComponentSet) -> String {
 
 /// Recipe CSS plus the optional specimen canvas (a token, never a literal).
 fn recipes_css(set: &ComponentSet) -> String {
+    // The document root is outside @scope. Put recipe aliases on each specimen instead.
+    let mut bundle = set.bundle_css();
+    for span in lex_css(&bundle).root_selectors.iter().rev() {
+        bundle.replace_range(span.start..span.end, ":scope");
+    }
     let mut css = format!(
         "@scope (.sg-specimen) {{\n{}\n}}\n",
-        sanitize_style_payload(&set.bundle_css())
+        sanitize_style_payload(&bundle)
     );
     if let Some(canvas) = set
         .manifest
@@ -1585,6 +1590,8 @@ const GUIDE_SCRIPT: &str = r#"
   var root = document.documentElement;
   const main = document.querySelector('.sg-main');
   const sections = Array.from(main.children);
+  // Specimen HTML can contain its own IDs, including "rules" or another recipe's ID.
+  const recipes = Array.from(main.querySelectorAll(':scope > #components > .sg-comp'));
   const nav = document.querySelector('.sg-nav');
   const links = nav.querySelectorAll('.sg-links a');
   const picker = nav.querySelector('#sg-picker');
@@ -1623,9 +1630,9 @@ const GUIDE_SCRIPT: &str = r#"
   });
 
   function navigate(moveFocus) {
-    const target = document.getElementById(location.hash.slice(1));
-    const recipe = target && target.matches('#components > .sg-comp') ? target : null;
-    const active = recipe ? recipe.parentElement : sections.includes(target) ? target : sections[0];
+    const id = location.hash.slice(1);
+    const recipe = recipes.find(article => article.id === id);
+    const active = recipe ? recipe.parentElement : sections.find(section => section.id === id) || sections[0];
     for (const section of sections) section.classList.toggle('sg-active', section === active);
     for (const link of links) {
       if (link.hash === '#' + active.id) {

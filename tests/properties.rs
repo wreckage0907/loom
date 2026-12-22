@@ -204,6 +204,13 @@ proptest! {
     #[test]
     fn css_lexer_spans_stay_in_bounds(input in css_like()) {
         let lexed = lex_css(&input);
+        let mut previous_end = 0;
+        for span in &lexed.root_selectors {
+            assert_span(&input, span.start, span.end)?;
+            prop_assert!(span.start >= previous_end);
+            prop_assert!(input[span.start..span.end].eq_ignore_ascii_case(":root"));
+            previous_end = span.end;
+        }
         for decl in &lexed.declarations {
             assert_span(&input, decl.byte_start, decl.byte_end)?;
         }

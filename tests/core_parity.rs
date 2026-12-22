@@ -18,6 +18,7 @@
 
 use loom::core::aggregate::{build_tokens, AggregatedTokens, Harvest};
 use loom::core::code_extract::{extract_from_files, render_extracted_tokens_css};
+use loom::core::components::{Component, ComponentManifest, ComponentSet, ComponentSpec};
 use loom::core::conformance::{check_artifact_strict, CheckReport};
 use loom::core::gallery::{render_gallery, GalleryCandidate};
 use loom::core::styleguide::{render_artboard, render_style_guide, RuleDisplay, StyleGuideInput};
@@ -368,6 +369,53 @@ fn penny_style_guide_and_artboard_are_strict_clean() {
 
     let report = check_artifact_strict(&artboard, css);
     assert_strict_clean("penny artboard", &report);
+}
+
+#[test]
+fn recipe_root_aliases_are_scoped_and_still_checked() {
+    let css = penny_css();
+    let doc = parse_tokens_css(css);
+    let spec = ComponentSpec {
+        name: "button".into(),
+        title: "Button".into(),
+        summary: "Save changes.".into(),
+        ..Default::default()
+    };
+    let set = ComponentSet {
+        manifest: ComponentManifest {
+            version: 1,
+            prefix: None,
+            canvas: None,
+            source: None,
+            components: vec![spec.clone()],
+        },
+        components: vec![Component {
+            spec,
+            css: ":root { --action: var(--color-primary); } .button { background: var(--action); }"
+                .into(),
+            html: r#"<button class="button">Save</button>"#.into(),
+        }],
+    };
+    let html = render_style_guide(&StyleGuideInput {
+        slug: "penny",
+        name: "Penny",
+        description: None,
+        provenance: "",
+        tokens_css: css,
+        token_doc: &doc,
+        check_pass: None,
+        do_rules: &[],
+        dont_rules: &[],
+        font_weights: &[],
+        components: Some(&set),
+    });
+    assert!(html.contains(":scope { --action: var(--color-primary); }"));
+    assert_strict_clean("recipe aliases", &check_artifact_strict(&html, css));
+    let broken = html.replace("--action: var(--color-primary)", "--action: #123abc");
+    assert!(check_artifact_strict(&broken, css)
+        .violations
+        .iter()
+        .any(|v| v.value == "#123abc"));
 }
 
 #[test]

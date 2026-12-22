@@ -901,6 +901,32 @@ fn component_errors_follow_the_exit_code_contract() {
 }
 
 #[test]
+fn recipe_roots_and_specimen_ids_stay_local_to_the_guide_preview() {
+    let ws = Workspace::new();
+    ws.init("demo");
+    let css = ":root { --demo-action: var(--color-primary); }\n.demo-button { background: var(--demo-action); }";
+    let specimen = r#"<input id="rules"><button class="demo-button">Save</button>"#;
+    write_components(
+        &ws,
+        "demo",
+        "version: 1\ncomponents:\n  - name: button\n    title: Button\n    summary: Save changes.\n",
+        &[("button.css", css), ("button.html", specimen)],
+    );
+    let opened = ws.success_json(&["open", "demo", "--regenerate", "--no-open", "--json"]);
+    assert_eq!(opened["check_pass"], true);
+    let guide = read(ws.system_dir("demo").join("style-guide.html"));
+    assert!(guide.contains(specimen));
+    assert!(guide.contains(r##"href="#rules""##));
+    assert!(guide.contains(":scope > #components > .sg-comp"));
+    assert!(guide.contains("sections.find(section => section.id === id)"));
+    assert!(guide.contains(":scope { --demo-action: var(--color-primary); }"));
+    assert_eq!(
+        read(ws.system_dir("demo").join("components/button.css")),
+        css
+    );
+}
+
+#[test]
 fn context_new_show_and_style_guide_use_the_recipes() {
     let ws = Workspace::new();
     demo_with_button(&ws);
