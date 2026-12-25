@@ -151,6 +151,35 @@ proptest! {
     }
 
     #[test]
+    fn palette_aliases_paint_the_target_or_its_fallback(
+        role in "(accent|surface|text|zone)",
+        defined in any::<bool>(),
+        depth in 0usize..4,
+        length in 1u16..999,
+    ) {
+        let mut color = "var(--target, #abc)".to_owned();
+        let mut size = format!("var(--gone, {length}px)");
+        for _ in 0..depth {
+            color = format!("var(--gone, {color})");
+            size = format!("var(--gone, {size})");
+        }
+        let target = if defined { "--target: #123;" } else { "" };
+        let css = format!(":root {{{target} --{role}: {color}; --{role}-size: {size};}}");
+        let doc = parse_tokens_css(&css);
+        let html = render_style_guide(&StyleGuideInput {
+            slug: "demo", name: "Demo", description: None, provenance: "",
+            tokens_css: &css, token_doc: &doc, check_pass: None, do_rules: &[], dont_rules: &[],
+            font_weights: &[], components: None,
+        });
+        let id = format!(r#"id="color--{role}""#);
+        let row = html.split_once(&id).unwrap().1.split_once("</tr>").unwrap().0;
+        prop_assert_eq!(row.contains("background-color: #123"), defined);
+        prop_assert_eq!(row.contains("background-color: #abc"), !defined);
+        let size_row = format!(r#"id="color--{role}-size""#);
+        prop_assert!(!html.contains(&size_row));
+    }
+
+    #[test]
     fn guide_metadata_cannot_create_destinations(text in ".{0,60}", motion in any::<bool>()) {
         let css = if motion { ":root { --duration-fast: 140ms; }" } else { ":root {}" };
         let doc = parse_tokens_css(css);

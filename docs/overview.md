@@ -16,7 +16,7 @@ Search the sidebar for a section or color token, then press Tab and Enter to ope
 
 **Colors** groups tokens by family. Each row keeps the light and dark swatches side by side when you switch the guide theme. A checkerboard shows transparency. Select the name or either CSS value to copy it. From a search result, press Tab to reach the name and Enter or Space to copy.
 
-**Override** means the dark theme defines the token, even if the value matches. **Inherited** means the light declaration still applies. For example, `var(--ink)` can point to a different color when dark mode overrides `--ink`. **Dark only** and **No dark theme** mark missing samples. If Loom cannot resolve an alias or draw a color, you can still copy the CSS value.
+**Override** means the dark theme defines the token, even if the value matches. **Inherited** means the light declaration still applies. For example, `var(--ink)` can point to a different color when dark mode overrides `--ink`. **Dark only** and **No dark theme** mark missing samples. An alias such as `var(--ink, #123)` shows its fallback only when `--ink` is undefined. If Loom cannot resolve an alias, or a browser would reject or theme the color itself (`oklch(60%, 0.2, 40)`, `CanvasText`), the row says so instead of drawing a swatch. You can still copy the CSS value.
 
 ![Colors in the phone layout](images/guide-phone.png)
 

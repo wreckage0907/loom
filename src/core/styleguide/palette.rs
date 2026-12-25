@@ -41,57 +41,161 @@ enum Paint<'a> {
     NonColor,
 }
 
-// Resolve simple aliases against the effective theme, including when the
-// alias itself is inherited but its target is overridden. Never put a live
-// var() or an arbitrary declaration into the viewer's inline styles.
+/// The name and arguments of a value that is exactly one function call.
+/// Lists such as `rgba(…) 0 1px 2px` or `var(--a) var(--b)` are not.
+fn single_call(value: &str) -> Option<(&str, &str)> {
+    let (name, rest) = value.split_once('(')?;
+    let args = rest.strip_suffix(')')?;
+    let mut depth = 0usize;
+    for byte in args.bytes() {
+        match byte {
+            b'(' => depth += 1,
+            b')' => depth = depth.checked_sub(1)?,
+            _ => {}
+        }
+    }
+    (depth == 0).then_some((name, args))
+}
+
+// Resolve aliases against the effective theme, including when the alias itself
+// is inherited but its target is overridden. A fallback applies only when its
+// target is undefined: a target that is itself broken stays flagged, although a
+// browser would fall back. Never put a live var() or an arbitrary declaration
+// into the viewer's inline styles.
 fn paint<'a>(token: &'a CssToken, theme: &Tokens<'a>) -> Paint<'a> {
     let mut value = token.value.as_str();
     let mut seen = BTreeSet::new();
-    while static_regex!(r"(?i)^var\(").is_match(value) {
-        let Some(name) = value[4..].strip_suffix(')').map(str::trim) else {
-            return Paint::Unresolved;
-        };
-        let Some(target) = theme.get(name) else {
-            return Paint::Unresolved;
-        };
-        if !seen.insert(name) {
-            return Paint::Unresolved;
+    while let Some((_, args)) =
+        single_call(value).filter(|(name, _)| name.eq_ignore_ascii_case("var"))
+    {
+        let (target, fallback) = args
+            .split_once(',')
+            .map_or((args, None), |(target, rest)| (target, Some(rest)));
+        let target = target.trim_ascii();
+        match (theme.get(target), fallback) {
+            (Some(next), _) if seen.insert(target) => value = &next.value,
+            (None, Some(fallback)) => value = fallback.trim_ascii(),
+            _ if names_another_kind(&token.name) => return Paint::NonColor,
+            _ => return Paint::Unresolved,
         }
-        value = &target.value;
     }
-    if let Some(color) = parse_color_string(value) {
-        // The normalizer also accepts bare hex and some partial functions.
-        // Only embed self-contained CSS literals in a background declaration.
-        if safe_literal(value) {
-            return Paint::Literal(value, color);
-        }
-        return Paint::Unsupported;
-    }
-    let color_syntax = static_regex!(
-        r"(?i)^(#|currentcolor$|(?:rgba?|hsla?|hwb|(?:ok)?l(?:ab|ch)|color(?:-mix)?|light-dark|device-cmyk|contrast-color)\()"
-    );
-    let color_name = static_regex!(
-        r"(?i)(^|[-_])(?:colou?rs?|surface|ink|bg|fg|background|foreground|accent|brand|palette)(?:[-_]|$)"
-    );
-    if color_syntax.is_match(value) || color_name.is_match(&token.name) {
-        Paint::Unsupported
-    } else {
-        Paint::NonColor
+    match parse_color_string(value) {
+        // The normalizer is more lenient than a browser, which would drop the
+        // declaration and leave an empty chip that looks transparent.
+        Some(color) if is_css_color(value) => Paint::Literal(value, color),
+        Some(_) => Paint::Unsupported,
+        None if looks_like_color(&token.name, value) => Paint::Unsupported,
+        None => Paint::NonColor,
     }
 }
 
-fn safe_literal(value: &str) -> bool {
+fn names_color(name: &str) -> bool {
+    static_regex!(r"(?i)(?:^|[-_])colou?rs?(?:[-_]|$)").is_match(name)
+}
+
+/// A broken alias has no value to judge, so its name decides whether it
+/// belongs to a scale that is shown elsewhere.
+fn names_another_kind(name: &str) -> bool {
+    !names_color(name)
+        && static_regex!(
+            r"(?i)(?:^|[-_])(?:spac(?:e|ing)|gap|inset|size|width|height|radius|font|weight|leading|tracking|shadow|elevation|duration|ease|motion|blur|opacity)(?:[-_]|$)"
+        )
+        .is_match(name)
+}
+
+/// Color syntax that has no parsed value: a function or keyword that only a
+/// browser can evaluate, or a color role holding something unreadable.
+fn looks_like_color(name: &str, value: &str) -> bool {
+    let function = single_call(value).is_some_and(|(function, _)| {
+        static_regex!(
+            r"(?i)^(?:rgba?|hsla?|hwb|(?:ok)?l(?:ab|ch)|color(?:-mix)?|light-dark|device-cmyk|contrast-color)$"
+        )
+        .is_match(function)
+    });
+    let keyword = static_regex!(
+        r"(?i)^(?:#[0-9a-z]*|currentcolor|accentcolor(?:text)?|activetext|button(?:border|face|text)|canvas(?:text)?|(?:field|highlight|mark|selecteditem)(?:text)?|graytext|linktext|visitedtext)$"
+    );
+    let measure = static_regex!(r"(?i)^[+-]?[0-9.]+(?:%|[a-z]+)?$");
+    let role = static_regex!(
+        r"(?i)(?:^|[-_])(?:surface|ink|bg|fg|background|foreground|accent|brand|palette)(?:[-_]|$)"
+    );
+    // Bare channels, as in `--background: 0 0% 100%`, are wrapped by the app.
+    let channels = static_regex!(r"^[0-9.]+(?:deg)?(?:[ ,]+[0-9.]+%?){2}(?: */ *[0-9.]+%?)?$");
+    function
+        || keyword.is_match(value)
+        || (names_color(name) && !measure.is_match(value))
+        || (role.is_match(name) && channels.is_match(value))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Unit {
+    Number,
+    Percent,
+    Degrees,
+    Missing,
+}
+
+fn unit(channel: &str) -> Option<Unit> {
+    if channel.eq_ignore_ascii_case("none") {
+        return Some(Unit::Missing);
+    }
+    let captures = static_regex!(r"(?i)^[+-]?(?:[0-9]*\.[0-9]+|[0-9]+)(?:e[+-]?[0-9]+)?(%|deg)?$")
+        .captures(channel)?;
+    Some(match captures.get(1).map(|suffix| suffix.as_str()) {
+        None => Unit::Number,
+        Some("%") => Unit::Percent,
+        Some(_) => Unit::Degrees,
+    })
+}
+
+/// Whether a color the normalizer parsed is also valid CSS that can stand
+/// alone in a declaration. The original channels are kept, so check them.
+fn is_css_color(value: &str) -> bool {
     if let Some(hex) = value.strip_prefix('#') {
         return hex.bytes().all(|b| b.is_ascii_hexdigit());
     }
-    if !value.contains('(') {
-        return value.bytes().all(|b| b.is_ascii_alphabetic())
-            && !value.bytes().all(|b| b.is_ascii_hexdigit());
+    if let Some((function, args)) = single_call(value) {
+        return is_css_color_call(&function.to_ascii_lowercase(), args);
     }
-    // Keep the original channels (including OKLCH and fractional alpha).
-    // Only accept three channels and an optional alpha, with no nested CSS.
-    static_regex!(r"(?i)^[a-z]+\( *[a-z0-9.+%-]+(?:(?: *, *| +)[a-z0-9.+%-]+){2}(?: *[,/] *[a-z0-9.+%-]+)? *\)$")
-        .is_match(value)
+    value.bytes().all(|b| b.is_ascii_alphabetic()) && !value.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// CSS Color 4: commas are the legacy syntax, which only `rgb()` and `hsl()`
+/// have, and which allows neither `none` nor mixed units.
+fn is_css_color_call(function: &str, args: &str) -> bool {
+    use Unit::{Degrees, Missing, Number, Percent};
+    let legacy = args.contains(',');
+    let (channels, alpha): (Vec<&str>, _) = if legacy {
+        let mut parts: Vec<&str> = args.split(',').map(str::trim_ascii).collect();
+        let alpha = if parts.len() == 4 { parts.pop() } else { None };
+        (parts, alpha)
+    } else {
+        let (channels, alpha) = args
+            .split_once('/')
+            .map_or((args, None), |(channels, alpha)| (channels, Some(alpha)));
+        (
+            channels.split_ascii_whitespace().collect(),
+            alpha.map(str::trim_ascii),
+        )
+    };
+    let units: Option<Vec<Unit>> = channels.into_iter().map(unit).collect();
+    let Some(&[a, b, c]) = units.as_deref() else {
+        return false;
+    };
+    let channels_ok = match (function, legacy) {
+        ("rgb" | "rgba", true) => a == b && b == c && matches!(a, Number | Percent),
+        ("hsl" | "hsla", true) => matches!(a, Number | Degrees) && b == Percent && c == Percent,
+        ("rgb" | "rgba" | "oklab", false) => ![a, b, c].contains(&Degrees),
+        ("hsl" | "hsla", false) => a != Percent && ![b, c].contains(&Degrees),
+        ("oklch", false) => ![a, b].contains(&Degrees) && c != Percent,
+        _ => false,
+    };
+    let alpha_ok = alpha.is_none_or(|alpha| match unit(alpha) {
+        Some(Number | Percent) => true,
+        Some(Missing) => !legacy,
+        Some(Degrees) | None => false,
+    });
+    channels_ok && alpha_ok
 }
 
 // Prefer the source family (e.g. --acme-color-ocean-100 or --ocean-100).
@@ -242,8 +346,8 @@ mod tests {
     fn compares_roles_not_values_and_resolves_inherited_aliases_per_theme() {
         let doc = parse_tokens_css(include_str!("../../../tests/fixtures/guide-colors.css"));
         let html = render_palette_section(&doc);
-        assert!(html.contains("8 color tokens"));
-        assert!(!html.contains("--space"));
+        assert!(html.contains("11 color tokens"));
+        assert!(!html.contains("--space") && !html.contains("--surface-radius"));
         assert_eq!(html.matches("<caption>Surface</caption>").count(), 1);
         assert_eq!(
             html.matches(r#"<th scope="col">Dark</th>"#).count(),
@@ -267,7 +371,7 @@ mod tests {
         assert!(night.contains("Dark only"));
         assert_eq!(night.matches("sg-chip-fill").count(), 1);
         assert!(row(&html, "--veil").contains("background-color: rgba(0, 0, 0, 0.12)"));
-        for name in ["--odd", "--color-cycle"] {
+        for name in ["--odd", "--color-cycle", "--color-comma", "--border"] {
             assert!(!row(&html, name).contains("sg-chip-fill"));
         }
     }
@@ -297,5 +401,125 @@ mod tests {
         assert!(bad.contains("Unsupported color"));
         assert!(bad.contains("&quot;&lt;script&gt;&amp;&quot;"));
         assert!(!bad.contains("<script>"));
+    }
+
+    /// The tokens that got a row, and the first color painted for each.
+    fn painted(css: &str) -> BTreeMap<String, Option<String>> {
+        let html = render_palette_section(&parse_tokens_css(css));
+        let names = static_regex!(r#"<tr id="color([^"]+)""#).captures_iter(&html);
+        names
+            .map(|found| {
+                let fill = row(&html, &found[1])
+                    .split_once("background-color: ")
+                    .map(|(_, rest)| rest.split('"').next().unwrap().to_owned());
+                (found[1].to_owned(), fill)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn alias_fallbacks_follow_css_and_other_kinds_stay_out() {
+        let rows = painted(
+            ":root {
+            --fine: red;
+            --space-1: 8px;
+            --space-2: var(--space-1, 4px);
+            --space-3: var(--missing);
+            --used: var(--fine, blue);
+            --spare: var(--missing, rgb(1, 2, 3));
+            --nested: var(--missing, var(--fine));
+            --broken: var(--missing);
+            --cycle: var(--cycle, red);
+            --pair: var(--fine) var(--fine);
+        }",
+        );
+        let fill = |name: &str| rows.get(name).map(Option::as_deref);
+        assert_eq!(fill("--used"), Some(Some("red")));
+        assert_eq!(fill("--spare"), Some(Some("rgb(1, 2, 3)")));
+        assert_eq!(fill("--nested"), Some(Some("red")));
+        assert_eq!(fill("--broken"), Some(None));
+        assert_eq!(fill("--cycle"), Some(None));
+        for name in ["--space-1", "--space-2", "--space-3", "--pair"] {
+            assert_eq!(fill(name), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_color_word_in_the_name_does_not_make_a_value_a_color() {
+        let rows = painted(
+            ":root {
+            --surface-radius: 12px;
+            --color-swatch-size: 40px;
+            --brand-font: Inter, sans-serif;
+            --shadow-accent: 0 1px 2px #369;
+            --shadow-first: rgba(0, 0, 0, .1) 0 1px 2px;
+            --bg-hero: linear-gradient(red, blue);
+            --background: 0 0% 100%;
+            --color-odd: nonsense;
+        }",
+        );
+        let names: Vec<&str> = rows.keys().map(String::as_str).collect();
+        assert_eq!(names, ["--background", "--color-odd"]);
+        assert!(rows.values().all(Option::is_none));
+    }
+
+    #[test]
+    fn system_colors_are_listed_but_never_painted() {
+        let rows = painted(":root { --text: CanvasText; --border: buttonborder; --font: Inter; }");
+        assert_eq!(rows.len(), 2);
+        assert!(rows.values().all(Option::is_none));
+    }
+
+    // Expected values come from `CSS.supports("color", …)` in Chromium.
+    #[test]
+    fn only_syntax_a_browser_accepts_is_painted() {
+        let valid = [
+            "#123",
+            "#1234",
+            "rgb(1, 2, 3)",
+            "rgb(1 2 3)",
+            "rgb(10%, 20%, 30%)",
+            "rgb(10% 20 30)",
+            "rgb(1, 2, 3, .5)",
+            "rgb(1 2 3 / 50%)",
+            "rgba(1 2 3)",
+            "rgb(1e1 2 3)",
+            "rgb(+1 2 3)",
+            "hsl(210, 50%, 40%)",
+            "hsl(210 50 40)",
+            "hsla(210 50% 40% / .5)",
+            "oklch(60% 0.2 40)",
+            "oklch(0.6 40% 40deg / 50%)",
+            "oklch(none none none)",
+            "oklab(60% 10% -0.1 / .5)",
+        ];
+        let invalid = [
+            "#12",
+            "#12345",
+            "rgb(10%, 20, 30)",
+            "rgb(1 2 3 .5)",
+            "rgb(1, 2, 3 / .5)",
+            "rgb(1., 2, 3)",
+            "rgb(1, 2, 3, 4, 5)",
+            "rgb(1 2)",
+            "rgb(1,,2,3)",
+            "rgb(1, 2, 3,)",
+            "rgb(1 2 3 /)",
+            "hsl(210, 50, 40)",
+            "hsl(50%, 50%, 40%)",
+            "hsl(210 50% 40% .5)",
+            "oklch(60%, 0.2, 40)",
+            "oklch(0.6 0.1 40%)",
+            "oklab(0.6, 0.1, 0.1)",
+            "oklab(0.6 0.1 40deg)",
+        ];
+        for value in valid {
+            let rows = painted(&format!(":root {{ --x: {value}; }}"));
+            assert_eq!(rows["--x"].as_deref(), Some(value));
+        }
+        for value in invalid {
+            let rows = painted(&format!(":root {{ --x: {value}; }}"));
+            assert_eq!(rows["--x"], None, "{value}");
+        }
     }
 }
