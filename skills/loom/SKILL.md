@@ -88,7 +88,7 @@ loom open <id|slug|file> [--no-open]     # open in the browser; a system opens i
 loom show [slug] --json | loom doctor    # one system in depth; store health
 ```
 
-For an older cached guide, run `loom open <slug> --regenerate --no-open`. The offline file starts on Overview. Search sections in the sidebar or mobile Sections menu. Link directly to Colors with `#palette` or an existing recipe with `#component-<name>`. Rules includes the exception legend. Check the entire file with `loom check <path> --system <slug> --strict`, including inactive sections.
+For an older cached guide, run `loom open <slug> --regenerate --no-open`. The offline file starts on Overview. Search for a section or color token in the sidebar or mobile Sections menu. Each Colors row shows the original CSS values and whether the dark declaration is inherited, overridden or dark only. Copy the exact name for `var(...)`. A dark preview on a light-only system supplies no dark tokens. Link directly to Colors with `#palette` or an existing recipe with `#component-<name>`. Rules includes the exception legend. Check the entire file with `loom check <path> --system <slug> --strict`, including inactive sections.
 
 ## Request
 

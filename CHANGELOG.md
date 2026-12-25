@@ -5,6 +5,7 @@ All notable changes to loom. Format: [Keep a Changelog](https://keepachangelog.c
 ## [Unreleased]
 
 ### Added
+- The offline guide compares light and dark colors by token name. Search for a color to jump to its row and copy its name or CSS value. Unresolved aliases and colors Loom cannot draw are flagged instead of shown as an empty swatch (#54).
 - Offline style guides open on Overview with searchable sections, a phone picker and bookmarkable recipe links. Run `loom open <slug> --regenerate` to refresh a cached guide (#53).
 - `install.sh` installs the latest release in one command: `curl -fsSL https://raw.githubusercontent.com/wreckage0907/loom/main/install.sh | sh`. It verifies the checksum, puts `loom` in `~/.local/bin`, and copies the agent skill to `~/.agents/skills` (and `~/.claude/skills` when Claude Code is installed).
 - `scripts/verify.sh` runs format-check, clippy, hygiene and the test suite in one deterministic pass.

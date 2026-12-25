@@ -17,10 +17,10 @@ use std::fmt::Write as _;
 
 use crate::core::components::ComponentSet;
 use crate::core::css_lexer::lex_css;
-use crate::core::normalize::{
-    extract_colors, extract_lengths, parse_color_string, Rgba, PX_PER_EM,
-};
+use crate::core::normalize::{extract_colors, extract_lengths, PX_PER_EM};
 use crate::core::tokens::{CssToken, TokenDocument};
+
+mod palette;
 
 /// A Do/Don't rule as it should appear in the browser.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -198,93 +198,6 @@ pub(crate) fn legend_values_html(colors: &[String], lengths: &[String], class: &
     html
 }
 
-fn parse_usage(comment: Option<&str>) -> Option<usize> {
-    let text = comment?;
-    let lower = text.to_ascii_lowercase();
-    let pos = lower.find(" uses").or_else(|| lower.find(" use"))?;
-    let before = &text[..pos];
-    let token = before.split_whitespace().last()?;
-    let digits: String = token.chars().filter(|c| c.is_ascii_digit()).collect();
-    if digits.is_empty() {
-        return None;
-    }
-    digits.parse().ok()
-}
-
-fn comment_is_only_usage(text: &str, usage: Option<usize>) -> bool {
-    match usage {
-        Some(n) => {
-            let trimmed = text.trim().trim_end_matches(['.', ';']).trim();
-            trimmed == format!("{n} uses")
-                || trimmed == format!("{n} use")
-                || trimmed == format!("{n} Uses")
-        }
-        None => false,
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum PaletteGroup {
-    Brand,
-    Semantic,
-    Neutral,
-    Alpha,
-}
-
-impl PaletteGroup {
-    fn title(self) -> &'static str {
-        match self {
-            Self::Brand => "Brand & accent",
-            Self::Semantic => "Semantic & status",
-            Self::Neutral => "Neutrals",
-            Self::Alpha => "Alpha & translucent",
-        }
-    }
-
-    fn note(self) -> &'static str {
-        match self {
-            Self::Brand => "the colors that carry identity",
-            Self::Semantic => "state, feedback, and status roles",
-            Self::Neutral => "ink, surfaces, and quiet structure",
-            Self::Alpha => "rendered over a checkerboard so alpha is visible",
-        }
-    }
-}
-
-fn is_state_name(name: &str) -> bool {
-    let n = name.to_ascii_lowercase();
-    [
-        "success",
-        "positive",
-        "danger",
-        "negative",
-        "error",
-        "warning",
-        "essential",
-        "want",
-        "correct",
-        "wrong",
-        "info",
-        "status",
-        "alert",
-        "notice",
-    ]
-    .iter()
-    .any(|needle| n.contains(needle))
-}
-
-fn classify_color(name: &str, color: &Rgba) -> PaletteGroup {
-    if color.a < 0.999 {
-        PaletteGroup::Alpha
-    } else if is_state_name(name) {
-        PaletteGroup::Semantic
-    } else if color.chroma() >= 10.0 {
-        PaletteGroup::Brand
-    } else {
-        PaletteGroup::Neutral
-    }
-}
-
 fn unique_light_tokens(doc: &TokenDocument) -> Vec<&CssToken> {
     let mut seen = BTreeSet::new();
     let mut out: Vec<&CssToken> = Vec::new();
@@ -295,98 +208,6 @@ fn unique_light_tokens(doc: &TokenDocument) -> Vec<&CssToken> {
     }
     out.reverse();
     out
-}
-
-fn render_swatch(token: &CssToken, color: &Rgba) -> String {
-    let name = esc(&token.name);
-    let raw = esc(&token.value);
-    let hex = color.hex_of();
-    let luminance = color.luminance();
-    let usage = parse_usage(token.comment.as_deref());
-
-    let mut meta = String::new();
-    if (color.a - 1.0).abs() > 1e-9 {
-        let _ = write!(meta, "<span>alpha {:.0}%</span>", color.a * 100.0);
-    }
-    if !token.value.trim().eq_ignore_ascii_case(&hex) {
-        let _ = write!(meta, "<span>hex {}</span>", esc(&hex));
-    }
-    if let Some(n) = usage {
-        let _ = write!(meta, "<span class=\"sg-usage\">{} uses</span>", n);
-    }
-
-    let comment = token
-        .comment
-        .as_deref()
-        .map(str::trim)
-        .filter(|text| !text.is_empty() && !comment_is_only_usage(text, usage))
-        .map(|text| format!("<p class=\"sg-comment\">{}</p>", esc(text)))
-        .unwrap_or_default();
-
-    format!(
-        "<article class=\"sg-swatch\">\
-<div class=\"sg-chip\"><span class=\"sg-chip-fill\" style=\"background: var({name})\"></span></div>\
-<div class=\"sg-swatch-body\">\
-<button class=\"sg-copy\" type=\"button\" data-copy=\"{name}\" title=\"Copy token name\"><code>{name}</code></button>\
-<div class=\"sg-value\"><button class=\"sg-copy sg-copy-value\" type=\"button\" data-copy=\"{raw}\" title=\"Copy raw value\">{raw}</button>{meta}</div>\
-<div class=\"sg-lum\">L {luminance:.2}</div>\
-{comment}\
-</div></article>",
-        luminance = luminance
-    )
-}
-
-fn render_palette_section(doc: &TokenDocument) -> String {
-    let mut groups: Vec<(PaletteGroup, Vec<(&CssToken, Rgba)>)> = vec![
-        (PaletteGroup::Brand, Vec::new()),
-        (PaletteGroup::Semantic, Vec::new()),
-        (PaletteGroup::Neutral, Vec::new()),
-        (PaletteGroup::Alpha, Vec::new()),
-    ];
-
-    for token in unique_light_tokens(doc) {
-        if !is_safe_var_name(&token.name) {
-            continue;
-        }
-        let Some(color) = parse_color_string(&token.value) else {
-            continue;
-        };
-        let group = classify_color(&token.name, &color);
-        if let Some(slot) = groups.iter_mut().find(|(kind, _)| *kind == group) {
-            slot.1.push((token, color));
-        }
-    }
-
-    let count: usize = groups.iter().map(|(_, entries)| entries.len()).sum();
-    let mut html = String::new();
-    let _ = write!(
-        html,
-        "<span class=\"sg-section-note\">{} color tokens · any prefix · alpha on a checkerboard</span>",
-        count
-    );
-
-    if count == 0 {
-        html.push_str("<p class=\"sg-empty\">No color tokens were parsed from this system.</p>");
-        return html;
-    }
-
-    for (group, entries) in &groups {
-        if entries.is_empty() {
-            continue;
-        }
-        let _ = write!(
-            html,
-            "<div class=\"sg-group\"><div class=\"sg-group-head\"><h3 class=\"sg-subtitle\">{}</h3><span class=\"sg-group-note\">{}</span></div><div class=\"sg-grid\">",
-            group.title(),
-            group.note()
-        );
-        for (token, color) in entries {
-            html.push_str(&render_swatch(token, color));
-        }
-        html.push_str("</div></div>");
-    }
-
-    html
 }
 
 fn is_weight_token(token: &CssToken) -> bool {
@@ -1259,8 +1080,6 @@ const STYLEGUIDE_CHROME_CSS: &str = r##"
   --sg-positive-soft: #1c3326;
   --sg-negative: #f87171;
   --sg-negative-soft: #3a1d1d;
-  --sg-checker-a: #2c2c2c;
-  --sg-checker-b: #1b1b1b;
 }
 * { box-sizing: border-box; }
 html { -webkit-text-size-adjust: 100%; }
@@ -1287,6 +1106,10 @@ body { margin: 0; background: var(--sg-canvas); color: var(--sg-ink);
 .sg-links a[aria-current] { background: var(--sg-surface-alt); color: var(--sg-ink); font-weight: 600; }
 .sg-links a[aria-current]::after { content: ""; margin-left: auto; width: 6px;
   height: 6px; border-radius: 50%; background: var(--sg-accent); }
+.sg-results a { flex-direction: column; overflow-wrap: anywhere; }
+.sg-results a:not([hidden]) { align-items: start; gap: 2px; }
+.sg-results small { color: var(--sg-ink-3); }
+.sg-results code { font-size: 12px; }
 .sg-nav .sg-empty { padding: 0 12px; }
 .sg-search, #sg-picker, .sg-toggle { display: none; }
 .sg-ready .sg-search { display: flex; margin-bottom: 16px; background: var(--sg-canvas);
@@ -1340,30 +1163,34 @@ body { margin: 0; background: var(--sg-canvas); color: var(--sg-ink);
 .sg-subtitle { font-size: 14px; font-weight: 700; margin: 0; color: var(--sg-ink); }
 .sg-group-note { font-size: 12px; color: var(--sg-ink-3); }
 .sg-empty { margin: 0; font-size: 13px; color: var(--sg-ink-3); }
-.sg-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
-  gap: 12px; }
-.sg-swatch { display: flex; align-items: center; gap: 12px;
-  background: var(--sg-surface); border: 1px solid var(--sg-border);
-  border-radius: 14px; padding: 10px; min-width: 0; }
-.sg-chip { width: 48px; height: 48px; border-radius: 10px;
-  border: 1px solid var(--sg-border); overflow: hidden; flex: 0 0 auto;
+.sg-colors { width: 100%; table-layout: fixed; border-spacing: 0;
+  text-align: left; font-size: 13px; }
+.sg-colors caption { text-align: left; font-size: 18px; font-weight: 600; padding-bottom: 10px; }
+.sg-colors th, .sg-colors td { padding: 12px; border-bottom: 1px solid var(--sg-border); }
+.sg-colors thead th { background: var(--sg-surface-alt); padding-block: 8px;
+  color: var(--sg-ink-2); font-weight: 600; }
+.sg-colors thead th:first-child { border-top-left-radius: 8px; }
+.sg-colors thead th:last-child { border-top-right-radius: 8px; }
+.sg-colors tbody { background: var(--sg-surface); }
+.sg-colors tr:target { background: var(--sg-accent-soft); }
+.sg-theme-label { display: none; }
+.sg-swatch { display: flex; align-items: center; gap: 12px; }
+.sg-chip { width: 40px; height: 40px; border-radius: 8px;
+  border: 1px solid var(--sg-border); overflow: hidden; flex: none;
   background-color: var(--sg-checker-b);
   background-image: repeating-conic-gradient(var(--sg-checker-a) 0% 25%, var(--sg-checker-b) 0% 50%);
   background-size: 12px 12px; }
 .sg-chip-fill { display: block; width: 100%; height: 100%; }
-.sg-swatch-body { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-.sg-copy { display: block; border: 0; padding: 0; background: none;
-  color: var(--sg-ink); font-family: var(--sg-font-mono); font-size: 12px;
+.sg-swatch-body { min-width: 0; }
+.sg-copy { display: block; max-width: 100%; border: 0; padding: 2px 0; background: none;
+  color: var(--sg-ink); font-family: var(--sg-font-mono); font-size: 13px;
   font-weight: 600; text-align: left; cursor: copy; overflow-wrap: anywhere; }
-.sg-copy:hover { color: var(--sg-accent-ink); }
-.sg-value { font-family: var(--sg-font-mono); font-size: 11px;
-  color: var(--sg-ink-2); display: flex; flex-wrap: wrap; gap: 6px;
-  align-items: baseline; }
-.sg-copy-value { font-size: 11px; font-weight: 400; color: var(--sg-ink-2); }
+.sg-copy:hover { color: var(--sg-accent-ink); text-decoration: underline; }
+.sg-copy-value { font-weight: 400; }
+.sg-meta, .sg-comment { color: var(--sg-ink-3); font-size: 12px; margin: 0; }
+.sg-meta { display: flex; flex-wrap: wrap; column-gap: 8px; }
 .sg-usage { color: var(--sg-accent-ink); }
-.sg-lum { font-family: var(--sg-font-mono); font-size: 10px; color: var(--sg-ink-3); }
-.sg-comment { font-size: 11px; color: var(--sg-ink-3); margin: 2px 0 0;
-  overflow-wrap: anywhere; }
+.sg-warning { color: var(--sg-negative); }
 .sg-family-list { display: flex; flex-direction: column; }
 .sg-family-row { display: flex; flex-wrap: wrap; align-items: baseline;
   justify-content: space-between; gap: 12px; padding: 10px 0;
@@ -1558,11 +1385,24 @@ body { margin: 0; background: var(--sg-canvas); color: var(--sg-ink);
   .sg-rules { grid-template-columns: minmax(0, 1fr); }
   .sg-bar-row { grid-template-columns: 120px minmax(0, 1fr) 56px; }
 }
+@media screen and (max-width: 640px) {
+  .sg-colors, .sg-colors caption, .sg-colors tbody { display: block; }
+  .sg-colors { position: relative; }
+  .sg-colors thead { position: absolute; width: 1px; height: 1px; overflow: hidden;
+    clip-path: inset(50%); }
+  .sg-colors tbody tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .sg-colors tbody th { grid-column: 1 / -1; padding: 10px 8px 0; border: 0; }
+  .sg-colors td { padding: 6px 8px 12px; }
+  .sg-theme-label { display: block; margin-bottom: 4px; color: var(--sg-ink-2); font-weight: 600; }
+  .sg-swatch { flex-direction: column; align-items: start; gap: 4px; }
+  .sg-swatch-body, .sg-chip { width: 100%; }
+  .sg-chip { height: 32px; }
+}
 @media print {
   .sg-shell, .sg-main, .sg-section, .sg-group, .sg-comp { display: block; height: auto; overflow: visible; }
   .sg-nav, .sg-ready .sg-toggle, .sg-toast { display: none; }
   .sg-section > * { margin: 12px 0; }
-  .sg-swatch, .sg-rule, .sg-type-row { break-inside: avoid; }
+  .sg-colors tr, .sg-rule, .sg-type-row { break-inside: avoid; }
   .sg-shell { print-color-adjust: exact; background: var(--sg-canvas); }
 }
 "##;
@@ -1594,6 +1434,13 @@ const GUIDE_SCRIPT: &str = r#"
   const recipes = Array.from(main.querySelectorAll(':scope > #components > .sg-comp'));
   const nav = document.querySelector('.sg-nav');
   const links = nav.querySelectorAll('.sg-links a');
+  const results = nav.querySelector('.sg-results');
+  const colors = Array.from(main.querySelectorAll(':scope > #palette .sg-colors tbody tr'), row => ({
+    row,
+    hash: '#' + encodeURIComponent(row.id),
+    name: row.querySelector('th button').dataset.copy,
+    group: row.closest('table').caption.textContent
+  }));
   const picker = nav.querySelector('#sg-picker');
   const search = nav.querySelector('input');
   const empty = nav.querySelector('[role=status]');
@@ -1605,7 +1452,22 @@ const GUIDE_SCRIPT: &str = r#"
       link.hidden = !link.textContent.toLowerCase().includes(query);
       if (!link.hidden) matches++;
     }
-    empty.textContent = matches ? '' : 'No matching sections. Clear search with Escape.';
+    results.replaceChildren();
+    if (query) {
+      for (const color of colors) {
+        if (!color.name.toLowerCase().includes(query)) continue;
+        const link = document.createElement('a');
+        link.href = color.hash;
+        const label = document.createElement('small');
+        label.textContent = 'Colors · ' + color.group;
+        const name = document.createElement('code');
+        name.textContent = color.name;
+        link.append(label, name);
+        results.append(link);
+        matches++;
+      }
+    }
+    empty.textContent = matches ? '' : 'No matching sections or colors. Clear search with Escape.';
   }
   function clearSearch() {
     search.value = '';
@@ -1632,7 +1494,9 @@ const GUIDE_SCRIPT: &str = r#"
   function navigate(moveFocus) {
     const id = location.hash.slice(1);
     const recipe = recipes.find(article => article.id === id);
-    const active = recipe ? recipe.parentElement : sections.find(section => section.id === id) || sections[0];
+    const color = colors.find(item => item.hash === location.hash);
+    const target = color ? color.row : recipe;
+    const active = target ? target.closest('.sg-section') : sections.find(section => section.id === id) || sections[0];
     for (const section of sections) section.classList.toggle('sg-active', section === active);
     for (const link of links) {
       if (link.hash === '#' + active.id) {
@@ -1645,8 +1509,9 @@ const GUIDE_SCRIPT: &str = r#"
     clearSearch();
     picker.setAttribute('aria-expanded', 'false');
     root.classList.add('sg-ready');
-    if (moveFocus) (recipe || active.firstElementChild).focus({preventScroll: true});
-    if (recipe) recipe.scrollIntoView();
+    if (moveFocus) (target || active.firstElementChild).focus({preventScroll: true});
+    if (color) color.row.scrollIntoView({block: 'center'});
+    else if (recipe) recipe.scrollIntoView();
     else main.scrollTop = 0;
   }
   window.addEventListener('hashchange', () => navigate(true));
@@ -1673,6 +1538,7 @@ const GUIDE_SCRIPT: &str = r#"
     timer = setTimeout(function () { toast.classList.remove('is-on'); }, 1400);
   }
   function fallbackCopy(text) {
+    var previous = document.activeElement;
     var area = document.createElement('textarea');
     area.value = text;
     area.setAttribute('readonly', '');
@@ -1683,6 +1549,7 @@ const GUIDE_SCRIPT: &str = r#"
     var ok = false;
     try { ok = document.execCommand('copy'); } catch (error) { ok = false; }
     document.body.removeChild(area);
+    previous.focus({preventScroll: true});
     showToast(ok ? 'copied ' + text : 'copy failed');
   }
   function copy(text) {
@@ -1800,7 +1667,7 @@ pub fn render_style_guide(input: &StyleGuideInput<'_>) -> String {
             "palette",
             "Colors",
             "M12 3a9 9 0 1 0 0 18c4 0-1-6 4-6 8 0 6-12-4-12ZM7 11h1m2-4h1m4 1h1",
-            render_palette_section(input.token_doc),
+            palette::render_palette_section(input.token_doc),
         ),
         (
             "typography",
@@ -1885,9 +1752,10 @@ pub fn render_style_guide(input: &StyleGuideInput<'_>) -> String {
 <div id="sg-menu">
 <label class="sg-search">
 <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
-<input type="search" aria-label="Search sections" placeholder="Search sections" autocomplete="off">
+<input type="search" aria-label="Search sections" placeholder="Sections or colors" aria-description="Search sections or color token names" autocomplete="off">
 </label>
 <div class="sg-links">{links}</div>
+<div class="sg-links sg-results"></div>
 <div role="status" class="sg-empty"></div>
 </div>
 </nav>

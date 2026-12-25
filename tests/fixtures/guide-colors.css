@@ -1,0 +1,22 @@
+:root {
+  --color-surface-card: #fff; /* 23 uses */
+  --color-surface-base: #fff; /* Canvas & panels */
+  --text-link: var(--ink);
+  --ink: #123;
+  --veil: rgba(0, 0, 0, 0.12);
+  --color-cycle: var(--color-cycle);
+  --odd: color(display-p3 1 .15 .6);
+  --accent: var(--ink, #456);
+  --border: ButtonBorder;
+  --color-comma: oklch(60%, 0.2, 40);
+  --space-1: 8px;
+  --space-alias: var(--space-1);
+  --space-fallback: var(--space-1, 4px);
+  --surface-radius: 12px;
+}
+.dark {
+  --surface-night: #001122;
+  --ink: #abc;
+  --color-surface-base: #fff;
+  --color-surface-card: #000; /* 7 uses */
+}
