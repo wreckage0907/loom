@@ -647,8 +647,15 @@ impl Themes {
     fn of(doc: &TokenDocument) -> Self {
         // `light-dark()` holds both themes in one value.
         let paired = |token: &CssToken| token.value.to_ascii_lowercase().contains("light-dark(");
-        // Spacing or fonts that both themes share are not a light theme.
-        let light = palette::has_colors(&doc.light)
+        // Spacing or fonts that both themes share are not a light theme. A value
+        // that the dark theme replaces is, even one the guide cannot draw.
+        let names: BTreeSet<&str> = doc.light.iter().map(|token| token.name.as_str()).collect();
+        let replaced = doc
+            .dark
+            .iter()
+            .any(|token| names.contains(token.name.as_str()));
+        let light = replaced
+            || palette::has_colors(&doc.light)
             || !(doc.light.is_empty() || palette::has_colors(&doc.dark));
         Self {
             light: light || !doc.has_dark(),
@@ -933,7 +940,7 @@ fn render_rules_section(do_rules: &[RuleDisplay], dont_rules: &[RuleDisplay]) ->
 const STYLEGUIDE_CHROME_CSS: &str = r##"
 /* ---- loom style-guide chrome (review surface, not the system) ----
    The page has the reader's theme. Each example box has its own. */
-:root, .sg-specimen, .sg-preview {
+:root, .sg-box {
   color-scheme: light;
   --sg-canvas: #fcfcfb;
   --sg-surface: #ffffff;
@@ -960,7 +967,7 @@ const STYLEGUIDE_CHROME_CSS: &str = r##"
   --sg-pad: 12px;
   --sg-pad-lg: 16px;
 }
-:root[data-theme="dark"], .sg-specimen[data-theme="dark"], .sg-preview[data-theme="dark"] {
+:root[data-theme="dark"], .sg-box[data-theme="dark"] {
   color-scheme: dark;
   --sg-canvas: #151515;
   --sg-surface: #1b1b1b;
@@ -1420,7 +1427,7 @@ const GUIDE_SCRIPT: &str = r#"
   });
 
   const components = sections.find(section => section.id === 'components');
-  const previews = components.querySelectorAll(':scope > .sg-preview, :scope > .sg-comp > .sg-frame > .sg-specimen');
+  const previews = components.querySelectorAll(':scope > .sg-frame > .sg-box, :scope > .sg-comp > .sg-frame > .sg-box');
   components.querySelector(':scope > .sg-section-head > .sg-themes').addEventListener('change', event => {
     for (const preview of previews) {
       preview.setAttribute('data-theme', event.target.value);
@@ -1593,6 +1600,7 @@ pub fn render_style_guide(input: &StyleGuideInput<'_>) -> String {
     let recipe_css = recipes.map(previews::recipes_css).unwrap_or_default();
     let theme_picker = previews::render_theme_picker(input.token_doc, recipes.is_some());
     let preview_tokens = previews::preview_tokens_css(input.tokens_css);
+    let reset_layer = previews::RESET_LAYER;
     let mut rules = render_rules_section(input.do_rules, input.dont_rules);
     let _ = write!(
         rules,
@@ -1685,7 +1693,8 @@ pub fn render_style_guide(input: &StyleGuideInput<'_>) -> String {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{name} — loom style guide</title>
 <style>
-{manifest}{tokens_css}
+{manifest}{reset_layer}
+{tokens_css}
 {preview_tokens}{STYLEGUIDE_CHROME_CSS}
 {preview_css}
 {recipe_css}

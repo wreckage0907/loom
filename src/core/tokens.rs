@@ -164,48 +164,28 @@ fn selector_is_dark_media(selector: &str) -> bool {
     lower.contains("prefers-color-scheme") && lower.contains("dark")
 }
 
+/// A step through the rules of a `tokens.css`, in source order.
+pub enum TokenStep<'a> {
+    /// Into an at-rule that holds other rules, such as `@media (…)`.
+    Enter(&'a str),
+    Leave,
+    /// A selector and the tokens it declares.
+    Rule(&'a str, &'a [CssToken]),
+}
+
 /// Parse a `tokens.css` document into light and dark token lists.
 pub fn parse_tokens_css(css: &str) -> TokenDocument {
+    walk_tokens_css(css, &mut |_| {})
+}
+
+/// Parse a `tokens.css` document and visit its rules, for a caller that needs
+/// the selectors and conditions that the two lists leave out.
+pub fn walk_tokens_css(css: &str, visit: &mut dyn FnMut(TokenStep<'_>)) -> TokenDocument {
     let chars: Vec<char> = css.chars().collect();
     let mut doc = TokenDocument::default();
-    let all = |_: &str| true;
-    parse_rule_list(&chars, 0, chars.len(), TokenTheme::Light, &mut doc, all);
+    let (end, light) = (chars.len(), TokenTheme::Light);
+    parse_rule_list(&chars, 0, end, light, &mut doc, visit);
     doc
-}
-
-/// The tokens a theme sets for the whole page. Rules for one part of it, such
-/// as `.dark .sidebar`, and rules behind other media conditions are left out.
-/// A dark theme with a selector comes after one that follows the reader's OS.
-pub fn parse_page_tokens(css: &str) -> TokenDocument {
-    let chars: Vec<char> = css.chars().collect();
-    let parse = |keep: fn(&str) -> bool| {
-        let mut doc = TokenDocument::default();
-        parse_rule_list(&chars, 0, chars.len(), TokenTheme::Light, &mut doc, keep);
-        doc
-    };
-    let mut doc = parse(applies_to_page);
-    let named = parse(|prelude| applies_to_page(prelude) && !follows_os(prelude)).dark;
-    doc.dark
-        .retain(|token| named.iter().all(|other| other.name != token.name));
-    doc.dark.extend(named);
-    doc
-}
-
-fn follows_os(prelude: &str) -> bool {
-    prelude
-        .to_ascii_lowercase()
-        .contains("prefers-color-scheme")
-}
-
-fn applies_to_page(prelude: &str) -> bool {
-    let lower = prelude.to_ascii_lowercase();
-    if lower.starts_with('@') {
-        return follows_os(&lower) || lower.starts_with("@layer") || lower.starts_with("@supports");
-    }
-    let page = static_regex!(
-        r#"(?:^|,)\s*(?:(?:html|body|:root|:host|\.dark|\.light|\[data-theme\s*=\s*["']?(?:dark|light)["']?\s*\]|:not\([^()]*\))\s*)+(?:,|$)"#
-    );
-    page.is_match(&lower)
 }
 
 fn parse_rule_list(
@@ -214,7 +194,7 @@ fn parse_rule_list(
     end: usize,
     parent_theme: TokenTheme,
     doc: &mut TokenDocument,
-    keep: impl Fn(&str) -> bool + Copy,
+    visit: &mut dyn FnMut(TokenStep<'_>),
 ) {
     let top_level = start == 0;
     let mut i = start;
@@ -293,17 +273,15 @@ fn parse_rule_list(
                 };
                 let body_start = i + 1;
                 let selector = prelude.trim();
-                if !keep(selector) {
-                    i = close + 1;
-                    continue;
-                }
                 if selector.starts_with('@') {
                     let child = if selector_is_dark_media(selector) {
                         TokenTheme::Dark
                     } else {
                         parent_theme
                     };
-                    parse_rule_list(chars, body_start, close, child, doc, keep);
+                    visit(TokenStep::Enter(selector));
+                    parse_rule_list(chars, body_start, close, child, doc, visit);
+                    visit(TokenStep::Leave);
                 } else {
                     let theme = if selector_is_dark(selector) || parent_theme == TokenTheme::Dark {
                         TokenTheme::Dark
@@ -311,6 +289,7 @@ fn parse_rule_list(
                         TokenTheme::Light
                     };
                     let tokens = parse_declarations(chars, body_start, close, theme);
+                    visit(TokenStep::Rule(selector, &tokens));
                     match theme {
                         TokenTheme::Light => doc.light.extend(tokens),
                         TokenTheme::Dark => doc.dark.extend(tokens),
@@ -973,31 +952,27 @@ mod tests {
     }
 
     #[test]
-    fn page_tokens_come_from_the_root_or_body_in_either_theme() {
-        for page in [
-            ":root",
-            "html",
-            "BODY.dark",
-            ".light",
-            "html[data-theme=\"dark\"] body",
-            ":root:not([data-theme='light'])",
-            ".card, :root",
-        ] {
-            let css = format!("{page} {{ --a: 1px; }}");
-            assert_eq!(parse_page_tokens(&css).count(), 1, "{page}");
-        }
-        for part in [
-            ".card",
-            ".darker",
-            ".dark .card",
-            "body.compact",
-            "[data-theme=\"ocean\"]",
-            "@media (min-width: 800px) { :root",
-        ] {
-            let css = format!("{part} {{ --a: 1px; }}}}");
-            assert_eq!(parse_page_tokens(&css).count(), 0, "{part}");
-            assert_eq!(parse_tokens_css(&css).count(), 1, "{part}");
-        }
+    fn walking_visits_rules_with_their_conditions_in_order() {
+        let css = "/* a */ :root { --a: 1px; } @layer base { @media print { .dark { --b: 2px; --c: 3px } } } p { color: red }";
+        let mut steps = Vec::new();
+        let doc = walk_tokens_css(css, &mut |step| {
+            steps.push(match step {
+                TokenStep::Enter(prelude) => format!("{prelude} {{"),
+                TokenStep::Leave => "}".into(),
+                TokenStep::Rule(selector, tokens) => format!("{selector} {}", tokens.len()),
+            });
+        });
+        let expected = [
+            ":root 1",
+            "@layer base {",
+            "@media print {",
+            ".dark 2",
+            "}",
+            "}",
+            "p 0",
+        ];
+        assert_eq!(steps, expected);
+        assert_eq!(doc, parse_tokens_css(css));
     }
 
     #[test]

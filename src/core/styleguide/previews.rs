@@ -7,7 +7,7 @@ use std::fmt::Write as _;
 use super::{esc, is_safe_var_name, sanitize_style_payload, Themes};
 use crate::core::components::ComponentSet;
 use crate::core::css_lexer::lex_css;
-use crate::core::tokens::{parse_page_tokens, TokenDocument};
+use crate::core::tokens::{walk_tokens_css, TokenDocument, TokenStep, TokenTheme};
 
 /// The preview theme control. It offers the themes the system defines, or says
 /// that there is only one. Token examples may also use Loom's own dark colors,
@@ -40,7 +40,7 @@ fn open_box(class: &str, doc: &TokenDocument) -> String {
     } else {
         (" dark", "dark")
     };
-    format!(r#"<div class="{class}{dark}" data-theme="{theme}">"#)
+    format!(r#"<div class="sg-frame"><div class="{class} sg-box{dark}" data-theme="{theme}">"#)
 }
 
 /// Generic parts for a system without recipes.
@@ -73,7 +73,7 @@ pub(super) fn render_examples(doc: &TokenDocument) -> String {
     <div class="pv-card-value">$12,480.55</div>
     <div class="pv-card-meta">+ $320.10 this month</div>
   </div>
-</div>"#
+</div></div>"#
     )
 }
 
@@ -167,7 +167,7 @@ pub(super) fn render_recipes(set: &ComponentSet, doc: &TokenDocument, slug: &str
         let _ = writeln!(
             html,
             r#"<article class="sg-comp" id="component-{name}" tabindex="-1"><div class="sg-comp-head"><h3 class="sg-comp-title">{title}</h3>{root}</div>
-<div class="sg-frame">{preview}
+{preview}
 {specimen}
 </div></div>
 <details class="sg-comp-details"><summary aria-label="Guidance and code for {title}">Guidance and code</summary>
@@ -187,7 +187,7 @@ pub(super) fn recipes_css(set: &ComponentSet) -> String {
     // has the theme. It sits inside the scope for `.dark .button` to match.
     let mut bundle = set.bundle_css();
     for span in lex_css(&bundle).root_selectors.iter().rev() {
-        bundle.replace_range(span.start..span.end, ".sg-specimen");
+        bundle.replace_range(span.start..span.end, ".sg-box");
     }
     let mut css = format!(
         "@scope (.sg-frame) {{\n{}\n}}\n",
@@ -204,51 +204,175 @@ pub(super) fn recipes_css(set: &ComponentSet) -> String {
     css
 }
 
-/// What each theme changes, repeated on the example boxes. The system's own
-/// selectors may only match the page root or follow the reader's OS.
+/// The lowest layer, declared before the system's own.
+pub(super) const RESET_LAYER: &str = "@layer sg-reset;";
+
+/// Token rules inside one at-rule, or at the top of the sheet.
+#[derive(Default)]
+struct Group {
+    prelude: String,
+    /// The theme this at-rule asks the reader's OS for.
+    os: Option<&'static str>,
+    rules: String,
+    /// The rules for a dark theme that has its own selector.
+    named_dark: String,
+}
+
+impl Group {
+    fn new(prelude: &str, parent: Option<&'static str>) -> Self {
+        let scheme = static_regex!(r"(?i)\(\s*prefers-color-scheme\s*:\s*(dark|light)\s*\)");
+        let negated = static_regex!(r"(?i)\bnot\b").is_match(prelude);
+        let asked = scheme.captures(prelude).filter(|_| !negated);
+        let os = asked.map(|asked| {
+            if asked[1].eq_ignore_ascii_case("dark") {
+                "dark"
+            } else {
+                "light"
+            }
+        });
+        // The box's theme decides instead, so this condition always holds.
+        let prelude = match os {
+            Some(_) => scheme.replace_all(prelude, "(min-width: 0)").into_owned(),
+            None => prelude.to_owned(),
+        };
+        Self {
+            prelude,
+            os: os.or(parent),
+            ..Self::default()
+        }
+    }
+
+    fn close_into(self, parent: &mut Self) {
+        let conditional = static_regex!(r"(?i)^@(?:media|supports|layer|container)\b");
+        if !conditional.is_match(&self.prelude) {
+            return;
+        }
+        for (rules, outer) in [
+            (self.rules, &mut parent.rules),
+            (self.named_dark, &mut parent.named_dark),
+        ] {
+            if !rules.is_empty() {
+                let _ = write!(outer, "{} {{\n{rules}}}\n", self.prelude);
+            }
+        }
+    }
+}
+
+/// The system's token rules again, with an example box in place of the page.
+/// The browser then applies the preview theme with the same conditions, order
+/// and precedence as in an app. Names that depend on a theme are cleared
+/// first, so the page's own theme does not reach the box.
 pub(super) fn preview_tokens_css(tokens_css: &str) -> String {
-    let page = parse_page_tokens(tokens_css);
-    let (light, dark) = (page.light_map(), page.dark_map());
-    let mut themed: BTreeSet<&str> = dark.keys().map(String::as_str).collect();
+    let mut themed = BTreeSet::new();
+    let mut os_dark = false;
+    let mut groups = vec![Group::default()];
+    walk_tokens_css(tokens_css, &mut |step| match step {
+        TokenStep::Enter(prelude) => {
+            let group = Group::new(prelude, groups.last().and_then(|group| group.os));
+            os_dark |= group.os == Some("dark");
+            groups.push(group);
+        }
+        TokenStep::Leave => {
+            if let (Some(group), Some(parent)) = (groups.pop(), groups.last_mut()) {
+                group.close_into(parent);
+            }
+        }
+        TokenStep::Rule(selector, tokens) => {
+            let Some(group) = groups.last_mut() else {
+                return;
+            };
+            let boxed = box_selector(selector, group.os);
+            // A rule for one part of the page still follows the reader's OS.
+            if group.os.is_some() && boxed == selector {
+                return;
+            }
+            let mut rule = String::new();
+            let names_theme = static_regex!(r"(?i)\.(?:dark|light)\b|\[data-theme");
+            let depends = group.os.is_some() || names_theme.is_match(selector);
+            for token in tokens.iter().filter(|token| is_safe_var_name(&token.name)) {
+                let _ = writeln!(rule, "  {}: {};", token.name, token.value);
+                if depends {
+                    themed.insert(token.name.clone());
+                }
+            }
+            if rule.is_empty() {
+                return;
+            }
+            let rule = format!("{boxed} {{\n{rule}}}\n");
+            group.rules.push_str(&rule);
+            let dark = tokens.iter().any(|token| token.theme == TokenTheme::Dark);
+            if dark && group.os.is_none() {
+                group.named_dark.push_str(&rule);
+            }
+        }
+    });
     if themed.is_empty() {
         return String::new();
     }
-    // An alias is resolved where it is declared. Repeat the ones that lead to
-    // a themed token, or they would keep the page's value.
-    loop {
-        let known = themed.len();
-        for (name, value) in &light {
-            if var_names(value).any(|read| themed.contains(read)) {
-                themed.insert(name);
-            }
-        }
-        if themed.len() == known {
-            break;
-        }
+    let sheet = groups.pop().unwrap_or_default();
+    let mut css = String::from("@layer sg-reset {\n@scope (.sg-frame) {\n.sg-box {\n");
+    for name in themed {
+        let _ = writeln!(css, "  {name}: initial;");
     }
-    let mut css = String::new();
-    for theme in ["light", "dark"] {
-        let _ = writeln!(
-            css,
-            ".sg-specimen[data-theme=\"{theme}\"], .sg-preview[data-theme=\"{theme}\"] {{"
-        );
-        for name in themed.iter().filter(|name| is_safe_var_name(name)) {
-            let own = dark.get(*name).filter(|_| theme == "dark");
-            let value = own.or_else(|| light.get(*name));
-            let value = value.map_or("initial", String::as_str);
-            let _ = writeln!(css, "  {name}: {value};");
-        }
-        css.push_str("}\n");
+    let _ = write!(css, "}}\n}}\n}}\n@scope (.sg-frame) {{\n{}", sheet.rules);
+    // In an app only one of them applies: a dark theme that is chosen by name
+    // replaces the one for the OS, so it has to come last.
+    if os_dark {
+        css.push_str(&sheet.named_dark);
     }
+    css.push_str("}\n");
     sanitize_style_payload(&css)
 }
 
-/// The custom properties a value reads.
-fn var_names(value: &str) -> impl Iterator<Item = &str> {
-    let calls = value.split("var(").skip(1);
-    calls.filter_map(|call| {
-        call.trim_start()
-            .split(|c: char| c == ',' || c == ')' || c.is_whitespace())
-            .next()
-    })
+/// Point the parts of a selector that mean the page at the example box, which
+/// stands for both `html` and `body`. On a page, a token set on `body` always
+/// covers one from the root, so the box gives it the weight of an ID.
+fn box_selector(selector: &str, os: Option<&str>) -> String {
+    let within = static_regex!(r"(?i)([^\s,()>][^,()>]*?)(?:\s*>\s*|\s+)body\b([^\s,>+~]*)");
+    let page = static_regex!(r"(?i)(^|[\s,(>+~])(html|body)\b|:root\b");
+    let theme = os.map_or_else(String::new, |theme| {
+        format!(":where([data-theme=\"{theme}\"])")
+    });
+    let selector = within.replace_all(selector, "body$2:is($1)");
+    let boxed = page.replace_all(&selector, |part: &regex::Captures<'_>| {
+        let before = part.get(1).map_or("", |before| before.as_str());
+        let stand_in = match part.get(2) {
+            None => ".sg-box",
+            Some(element) if element.as_str().eq_ignore_ascii_case("html") => "div:where(.sg-box)",
+            Some(_) => ":is(.sg-box, #sg-body)",
+        };
+        format!("{before}{stand_in}{theme}")
+    });
+    boxed.into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::box_selector;
+
+    #[test]
+    fn page_selectors_point_at_the_box() {
+        for (selector, boxed) in [
+            (":root", ".sg-box"),
+            (":ROOT.dark", ".sg-box.dark"),
+            (".dark .card", ".dark .card"),
+            (".body, .html-note", ".body, .html-note"),
+            ("html, body", "div:where(.sg-box), :is(.sg-box, #sg-body)"),
+            (
+                "html body.dark",
+                ":is(.sg-box, #sg-body).dark:is(div:where(.sg-box))",
+            ),
+            (
+                ".x, .dark body .y",
+                ".x, :is(.sg-box, #sg-body):is(.dark) .y",
+            ),
+            (":not(:root)", ":not(.sg-box)"),
+        ] {
+            assert_eq!(box_selector(selector, None), boxed);
+        }
+        assert_eq!(
+            box_selector(":root:not(.light), html", Some("dark")),
+            ".sg-box:where([data-theme=\"dark\"]):not(.light), div:where(.sg-box):where([data-theme=\"dark\"])"
+        );
+    }
 }

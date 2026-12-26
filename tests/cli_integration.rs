@@ -950,7 +950,7 @@ fn recipe_roots_and_specimen_ids_stay_local_to_the_guide_preview() {
     assert!(guide.contains(r##"href="#rules""##));
     assert!(guide.contains(":scope > #components > .sg-comp"));
     assert!(guide.contains("sections.find(section => section.id === id)"));
-    assert!(guide.contains(".sg-specimen { --demo-action: var(--color-primary); }"));
+    assert!(guide.contains(".sg-box { --demo-action: var(--color-primary); }"));
     assert_eq!(
         read(ws.system_dir("demo").join("components/button.css")),
         css
@@ -1055,8 +1055,8 @@ fn guide_previews_have_their_own_theme_and_a_reusable_command() {
 
     // the preview theme is set on each example, never on the page
     assert!(guide.contains("<html lang=\"en\" data-theme=\"light\">"));
-    assert!(guide.contains("<div class=\"sg-specimen\" data-theme=\"light\">"));
-    assert!(guide.contains(".sg-preview[data-theme=\"dark\"] {\n  --color-bg: #111827;\n}"));
+    assert!(guide.contains("<div class=\"sg-specimen sg-box\" data-theme=\"light\">"));
+    assert!(guide.contains("\n[data-theme=\"dark\"] {\n  --color-bg: #111827;\n}"));
     assert!(guide.contains("aria-label=\"Preview theme\""));
 
     // the printed command works from any directory

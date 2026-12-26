@@ -21,7 +21,7 @@ use loom::core::normalize::{
     extract_colors, extract_lengths, format_px, normalize_px, parse_color_string, parse_hex, Rgba,
 };
 use loom::core::styleguide::{render_style_guide, StyleGuideInput};
-use loom::core::tokens::{parse_page_tokens, parse_tokens_css, rename_token_in_css};
+use loom::core::tokens::{parse_tokens_css, rename_token_in_css};
 use loom::harvest::parse_eval_output;
 use proptest::prelude::*;
 use proptest::test_runner::{Config, RngSeed};
@@ -181,22 +181,39 @@ proptest! {
     }
 
     #[test]
-    fn page_tokens_are_the_ones_outside_a_part_of_the_page(
-        rules in prop::collection::vec((0usize..6, "--[a-z]{1,6}", "#[0-9a-f]{3}"), 0..8),
-        noise in "[ -~]{0,20}",
+    fn previews_repeat_every_token_rule_in_order_without_the_page_root(
+        rules in prop::collection::vec((0usize..7, "--[a-z]{1,6}", "#[0-9a-f]{6}"), 1..8),
     ) {
-        let page = [":root", ".dark", "[data-theme=\"dark\"]"];
-        let part = [".card", ".dark .card", "nav[data-theme=\"dark\"]"];
+        let selectors = [
+            ":root", "html.dark", ".dark body", "body[data-theme=\"light\"]",
+            ":root:not(.dark)", ".card, :root.dark", "[data-theme=\"dark\"] .card",
+        ];
         let css: String = rules
             .iter()
-            .map(|(i, name, value)| {
-                let selector = page.iter().chain(&part).nth(*i).unwrap();
-                format!("{selector} {{ {name}: {value}; }}\n")
-            })
+            .map(|(i, name, value)| format!("{} {{ {name}: {value}; }}\n", selectors[*i]))
+            .collect::<String>() + ".dark { --last: #000000; }";
+        let html = render_style_guide(&StyleGuideInput {
+            slug: "demo", name: "Demo", description: None, provenance: "",
+            tokens_css: &css, token_doc: &parse_tokens_css(&css), check_pass: None,
+            do_rules: &[], dont_rules: &[], font_weights: &[], components: None,
+        });
+        let start = html.find("@scope (.sg-frame) {\n.").expect("rules");
+        let reset_end = html.find("}\n}\n}\n").expect("reset");
+        let end = html.find("/* ---- loom style-guide chrome").expect("chrome");
+        let copy = &html[start.max(reset_end)..end];
+        let expected: Vec<String> = rules
+            .iter()
+            .map(|(_, name, value)| format!("{name}: {value};"))
             .collect();
-        let expected = rules.iter().filter(|(i, ..)| *i < page.len()).count();
-        prop_assert_eq!(parse_page_tokens(&css).count(), expected);
-        prop_assert!(parse_page_tokens(&(noise + &css)).count() <= rules.len());
+        let found: Vec<&str> = copy
+            .lines()
+            .map(str::trim)
+            .filter(|line| line.starts_with("--") && *line != "--last: #000000;")
+            .collect();
+        prop_assert_eq!(found, expected);
+        for page in [":root", "html", " body", "\nbody"] {
+            prop_assert!(!copy.contains(page), "{}", copy);
+        }
     }
 
     #[test]
