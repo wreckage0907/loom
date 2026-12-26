@@ -22,6 +22,7 @@ All notable changes to loom. Format: [Keep a Changelog](https://keepachangelog.c
 - `loom check` lists core violations (colors, lengths, undefined `var()`, media conditions) in source order instead of the order the checker found them; YAML rule violations still come last (#13).
 
 ### Fixed
+- A token rule that excludes the dark theme, such as `:root:not([data-theme="dark"])`, counts as light. Style guides showed its colors as dark, and `loom extract --dark` removed the rule.
 - Style guides keep recipe `:root` variables available inside specimens and open the correct section or recipe when a specimen reuses its ID.
 - `loom check` fix hints for an off-scale breakpoint name the system's breakpoint scale (up to the 6 closest, ascending) instead of a single near value, which could read as "shrink the query". The hint also offers adding a breakpoint token or declaring a gap (#12).
 - `loom check` fix hints for off-system lengths name the nearest tokens the system defines, such as `var(--space-3) (12px)`, instead of a `--spacing-*` prefix the system may not have (#6).

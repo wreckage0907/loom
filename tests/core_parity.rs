@@ -496,6 +496,8 @@ fn preview_themes_are_labeled_by_what_the_system_defines() {
     // A value the Colors table cannot draw is still a light value.
     let bare_channels =
         ":root { --action: 120 100% 50%; } .dark { --action: 0 100% 50%; --color-bg: #111; --color-text: #eee; --color-primary: #69c; }";
+    // Naming the dark theme to exclude it declares the light one.
+    let not_dark = both.replacen(":root", ":root:not([data-theme=dark])", 1);
     // One value can hold both themes, without a dark rule for tokens.
     let one_value = LIGHT.replace("#fff", "light-dark(#fff, #111)");
     let picker = "role=\"radiogroup\" aria-label=\"Preview theme\"";
@@ -511,6 +513,7 @@ fn preview_themes_are_labeled_by_what_the_system_defines() {
         (dark_and_keywords.as_str(), true, 0, Some("Dark only")),
         (dark_and_keywords.as_str(), false, 0, Some("Dark only")),
         (bare_channels, true, 2, None),
+        (not_dark.as_str(), true, 2, None),
         (one_value.as_str(), true, 2, None),
         (one_value.as_str(), false, 2, None),
     ] {

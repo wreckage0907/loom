@@ -139,7 +139,10 @@ fn find_block_end(chars: &[char], open: usize, end: usize) -> Option<usize> {
 }
 
 fn selector_is_dark(selector: &str) -> bool {
+    // `:root:not([data-theme="dark"])` names the dark theme to leave it out.
+    let excluded = static_regex!(r":not\((?:[^()]|\([^()]*\))*\)");
     let lower = selector.to_ascii_lowercase();
+    let lower = excluded.replace_all(&lower, "");
     if lower.contains("[data-theme=\"dark\"]")
         || lower.contains("[data-theme='dark']")
         || lower.contains("[data-theme=dark]")
@@ -949,6 +952,28 @@ mod tests {
 
     fn sample_agg() -> AggregatedTokens {
         build_tokens(&sample_harvest())
+    }
+
+    #[test]
+    fn a_selector_that_excludes_dark_is_light() {
+        for (selector, dark) in [
+            (":root:not([data-theme=dark])", false),
+            (
+                "[data-theme=light], :root:not([data-theme=\"dark\"])",
+                false,
+            ),
+            (":root:NOT(.dark)", false),
+            (":root:not(:is(.dark, .dim))", false),
+            (".dark:not(.dim)", true),
+            (":root:not(.light).dark", true),
+            (":root:is(.dark, .dim)", true),
+            (".darkest", false),
+        ] {
+            assert_eq!(selector_is_dark(selector), dark, "{selector}");
+        }
+        // Merging a dark theme replaces dark blocks only.
+        let light = ":root:not([data-theme=dark]) { --a: 1px; }";
+        assert_eq!(remove_dark_blocks(light), light);
     }
 
     #[test]
