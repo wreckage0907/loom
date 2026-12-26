@@ -267,10 +267,15 @@ fn render_swatch(token: &CssToken, paint: Paint<'_>, status: &str) -> String {
     )
 }
 
+/// Whether a theme brings colors of its own. `transparent` and `currentColor`
+/// look the same in every theme, so they do not make one.
 pub(super) fn has_colors(tokens: &[CssToken]) -> bool {
     let theme: Tokens = tokens.iter().map(|t| (t.name.as_str(), t)).collect();
-    let is_color =
-        |t: &&CssToken| matches!(paint(t, &theme), Paint::Literal(..) | Paint::Unsupported);
+    let is_color = |t: &&CssToken| match paint(t, &theme) {
+        Paint::Literal(_, color) => !color.is_transparent(),
+        Paint::Unsupported => !t.value.eq_ignore_ascii_case("currentcolor"),
+        Paint::Unresolved | Paint::NonColor => false,
+    };
     theme.values().any(is_color)
 }
 

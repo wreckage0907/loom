@@ -488,6 +488,11 @@ fn preview_themes_are_labeled_by_what_the_system_defines() {
     let dark_only = format!(".dark {{ {DARK} --color-primary: #69c; }}");
     // Spacing shared by every theme is not a light theme.
     let dark_and_shared = format!(":root {{ --space-4: 16px; }} {dark_only}");
+    // Neither is a keyword that looks the same in every theme. Loom's extractor
+    // writes the first of these for every system.
+    let dark_and_keywords = format!(
+        ":root {{ --color-transparent: transparent; --color-current: currentColor; }} {dark_only}"
+    );
     // A value the Colors table cannot draw is still a light value.
     let bare_channels =
         ":root { --action: 120 100% 50%; } .dark { --action: 0 100% 50%; --color-bg: #111; --color-text: #eee; --color-primary: #69c; }";
@@ -503,6 +508,8 @@ fn preview_themes_are_labeled_by_what_the_system_defines() {
         (dark_only.as_str(), false, 0, Some("Dark only")),
         (dark_and_shared.as_str(), true, 0, Some("Dark only")),
         (dark_and_shared.as_str(), false, 0, Some("Dark only")),
+        (dark_and_keywords.as_str(), true, 0, Some("Dark only")),
+        (dark_and_keywords.as_str(), false, 0, Some("Dark only")),
         (bare_channels, true, 2, None),
         (one_value.as_str(), true, 2, None),
         (one_value.as_str(), false, 2, None),
