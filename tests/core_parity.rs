@@ -457,7 +457,8 @@ fn recipe_rows_show_the_specimen_first_and_keep_every_fact() {
         .unwrap()
         .0;
     let (visible, details) = row.split_once("<details").expect("details");
-    assert!(visible.find(">Button</h3>") < visible.find("demo-button is-hover"));
+    let title = visible.find(">Button</h3>").expect("title");
+    assert!(title < visible.find("demo-button is-hover").expect("specimen"));
     assert!(visible.contains(".demo-button</code>"));
     for fact in [
         "Use one primary action per view.",
@@ -485,6 +486,10 @@ fn recipe_rows_show_the_specimen_first_and_keep_every_fact() {
 fn preview_themes_are_labeled_by_what_the_system_defines() {
     let both = format!("{LIGHT} [data-theme=\"dark\"] {{ {DARK} }}");
     let dark_only = format!(".dark {{ {DARK} --color-primary: #69c; }}");
+    // Spacing shared by every theme is not a light theme.
+    let dark_and_shared = format!(":root {{ --space-4: 16px; }} {dark_only}");
+    // One value can hold both themes, without a dark rule for tokens.
+    let one_value = LIGHT.replace("#fff", "light-dark(#fff, #111)");
     let picker = "role=\"radiogroup\" aria-label=\"Preview theme\"";
     for (css, recipes, choices, label) in [
         (both.as_str(), true, 2, None),
@@ -493,6 +498,10 @@ fn preview_themes_are_labeled_by_what_the_system_defines() {
         (LIGHT, false, 2, Some("Loom preview")),
         (dark_only.as_str(), true, 0, Some("Dark only")),
         (dark_only.as_str(), false, 0, Some("Dark only")),
+        (dark_and_shared.as_str(), true, 0, Some("Dark only")),
+        (dark_and_shared.as_str(), false, 0, Some("Dark only")),
+        (one_value.as_str(), true, 2, None),
+        (one_value.as_str(), false, 2, None),
     ] {
         let html = recipe_guide(css, recipes);
         let section = components_section(&html);
@@ -501,6 +510,17 @@ fn preview_themes_are_labeled_by_what_the_system_defines() {
         assert_eq!(
             section.matches("name=\"sg-preview-theme\"").count(),
             choices
+        );
+        let overview = match (choices, label) {
+            (0, Some(label)) => label,
+            (_, Some(_)) => "Light only",
+            _ => "Light and dark",
+        };
+        assert!(html.contains(&format!("<dd>{overview}</dd>")), "{case}");
+        assert_eq!(
+            html.contains("No dark theme"),
+            overview == "Light only",
+            "{case}"
         );
         for text in ["Light only", "Dark only", "Loom preview"] {
             assert_eq!(
@@ -576,6 +596,22 @@ fn previews_only_take_tokens_that_apply_to_the_whole_page() {
 }
 
 #[test]
+fn a_named_dark_theme_wins_over_the_one_for_the_os() {
+    let named = "[data-theme=\"dark\"] { --color-bg: #222; }";
+    let os =
+        "@media (prefers-color-scheme: dark) { :root { --color-bg: #111; --color-text: #eee; } }";
+    for css in [
+        format!("{LIGHT} {named} {os}"),
+        format!("{LIGHT} {os} {named}"),
+    ] {
+        let html = recipe_guide(&css, true);
+        let dark = preview_tokens(&html, "dark");
+        assert!(dark.contains("--color-bg: #222;"), "{css}");
+        assert!(dark.contains("--color-text: #eee;"), "{css}");
+    }
+}
+
+#[test]
 fn previews_clear_dark_only_tokens_and_resolve_aliases_again() {
     let css = format!(
         "{LIGHT} :root {{ --ink: #123; --title: var(--ink); --heading: var( --title, #369 ); }} \
@@ -596,7 +632,7 @@ fn previews_clear_dark_only_tokens_and_resolve_aliases_again() {
 
 #[test]
 fn a_dark_only_system_is_previewed_dark_with_its_own_tokens() {
-    let css = format!(".dark {{ {DARK} --color-primary: #69c; }}");
+    let css = format!(":root {{ --space-4: 16px; }} .dark {{ {DARK} --color-primary: #69c; }}");
     // Dark from the start, so printing and disabled JavaScript show it too.
     let recipes = recipe_guide(&css, true);
     assert_eq!(
@@ -610,6 +646,7 @@ fn a_dark_only_system_is_previewed_dark_with_its_own_tokens() {
     assert!(components_section(&examples).contains("Dark only"));
     assert!(examples.contains("--pv-primary: var(--color-primary);"));
     assert!(examples.contains("--pv-surface: var(--color-bg);"));
+    assert!(examples.contains("--pv-gap: var(--space-4);"));
 }
 
 #[test]

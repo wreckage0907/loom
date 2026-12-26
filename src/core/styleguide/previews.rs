@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
-use super::{esc, is_safe_var_name, sanitize_style_payload};
+use super::{esc, is_safe_var_name, sanitize_style_payload, Themes};
 use crate::core::components::ComponentSet;
 use crate::core::css_lexer::lex_css;
 use crate::core::tokens::{parse_page_tokens, TokenDocument};
@@ -13,16 +13,17 @@ use crate::core::tokens::{parse_page_tokens, TokenDocument};
 /// that there is only one. Token examples may also use Loom's own dark colors,
 /// under a label that cannot be mistaken for a system theme.
 pub(super) fn render_theme_picker(doc: &TokenDocument, has_recipes: bool) -> String {
-    let only = |theme: &str, label: &str, missing: &str| {
+    let only = |label: &str, missing: &str| {
         format!(
-            r#"<p class="sg-themes" data-only="{theme}"><strong>{label} only</strong> This system defines no {missing} theme.</p>"#
+            r#"<p class="sg-themes"><strong>{label} only</strong> This system defines no {missing} theme.</p>"#
         )
     };
-    let dark = match (doc.light.is_empty(), doc.has_dark()) {
-        (true, true) => return only("dark", "Dark", "light"),
-        (false, true) => "Dark",
-        (_, false) if has_recipes => return only("light", "Light", "dark"),
-        (_, false) => "Dark <small>Loom preview</small>",
+    let themes = Themes::of(doc);
+    let dark = match (themes.light, themes.dark) {
+        (false, _) => return only("Dark", "light"),
+        (true, true) => "Dark",
+        (true, false) if has_recipes => return only("Light", "dark"),
+        (true, false) => "Dark <small>Loom preview</small>",
     };
     format!(
         r#"<form class="sg-themes" autocomplete="off"><div role="radiogroup" aria-label="Preview theme"><span aria-hidden="true">Preview theme</span>
@@ -34,17 +35,17 @@ pub(super) fn render_theme_picker(doc: &TokenDocument, has_recipes: bool) -> Str
 /// An example box carries its own theme, so the rest of the guide never
 /// changes with it and a dark-only system is dark in print and without scripts.
 fn open_box(class: &str, doc: &TokenDocument) -> String {
-    let (dark, theme) = if doc.light.is_empty() && doc.has_dark() {
-        (" dark", "dark")
-    } else {
+    let (dark, theme) = if Themes::of(doc).light {
         ("", "light")
+    } else {
+        (" dark", "dark")
     };
     format!(r#"<div class="{class}{dark}" data-theme="{theme}">"#)
 }
 
 /// Generic parts for a system without recipes.
 pub(super) fn render_examples(doc: &TokenDocument) -> String {
-    let dark = if doc.has_dark() {
+    let dark = if Themes::of(doc).dark {
         ""
     } else {
         " The system has no dark theme, so the dark preview uses Loom's viewer colors."

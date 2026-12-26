@@ -637,6 +637,26 @@ fn render_elevation_motion_section(doc: &TokenDocument) -> String {
     html
 }
 
+/// The themes a system defines, as every section of the guide reports them.
+struct Themes {
+    light: bool,
+    dark: bool,
+}
+
+impl Themes {
+    fn of(doc: &TokenDocument) -> Self {
+        // `light-dark()` holds both themes in one value.
+        let paired = |token: &CssToken| token.value.to_ascii_lowercase().contains("light-dark(");
+        // Spacing or fonts that both themes share are not a light theme.
+        let light = palette::has_colors(&doc.light)
+            || !(doc.light.is_empty() || palette::has_colors(&doc.dark));
+        Self {
+            light: light || !doc.has_dark(),
+            dark: doc.has_dark() || doc.light.iter().any(paired),
+        }
+    }
+}
+
 fn has_light_token(doc: &TokenDocument, name: &str) -> bool {
     doc.light
         .iter()
@@ -691,9 +711,9 @@ fn render_component_vars(doc: &TokenDocument) -> String {
     let family = pick_family(doc);
     let mono = pick_mono_family(doc);
     let mut css = format!(":root {{\n  --sg-font-body: {family};\n  --sg-font-mono: {mono};\n}}\n");
-    // A dark-only system has only its dark tokens to draw examples with.
-    let dark_only = doc.light.is_empty().then(|| TokenDocument {
-        light: doc.dark.clone(),
+    // A dark-only system draws its examples with its dark tokens too.
+    let dark_only = (!Themes::of(doc).light).then(|| TokenDocument {
+        light: doc.all_tokens().cloned().collect(),
         ..Default::default()
     });
     let doc = dark_only.as_ref().unwrap_or(doc);
@@ -1522,15 +1542,14 @@ fn overview(input: &StyleGuideInput<'_>) -> String {
         .map(|s| format!("<p class=\"sg-description\">{}</p>", esc(s)))
         .unwrap_or_default();
     let mut tokens = format!("{} light", input.token_doc.light.len());
-    let themes = if input.token_doc.has_dark() {
+    if input.token_doc.has_dark() {
         let _ = write!(tokens, " · {} dark", input.token_doc.dark.len());
-        if input.token_doc.light.is_empty() {
-            "Dark only"
-        } else {
-            "Light and dark"
-        }
-    } else {
-        "Light only"
+    }
+    let themes = Themes::of(input.token_doc);
+    let themes = match (themes.light, themes.dark) {
+        (true, true) => "Light and dark",
+        (false, _) => "Dark only",
+        (true, false) => "Light only",
     };
     let mut html = format!(
         r##"<div class="sg-source">
@@ -1651,7 +1670,7 @@ pub fn render_style_guide(input: &StyleGuideInput<'_>) -> String {
 
     let name = esc(input.name);
     let slug = esc(input.slug);
-    let light_only_css = if input.token_doc.has_dark() {
+    let light_only_css = if Themes::of(input.token_doc).dark {
         ""
     } else {
         STYLEGUIDE_LIGHT_ONLY_DARK_CSS

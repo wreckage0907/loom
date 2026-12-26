@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
-use super::esc;
+use super::{esc, Themes};
 use crate::core::normalize::{parse_color_string, Rgba};
 use crate::core::tokens::{CssToken, TokenDocument, TokenTheme};
 
@@ -267,7 +267,15 @@ fn render_swatch(token: &CssToken, paint: Paint<'_>, status: &str) -> String {
     )
 }
 
+pub(super) fn has_colors(tokens: &[CssToken]) -> bool {
+    let theme: Tokens = tokens.iter().map(|t| (t.name.as_str(), t)).collect();
+    let is_color =
+        |t: &&CssToken| matches!(paint(t, &theme), Paint::Literal(..) | Paint::Unsupported);
+    theme.values().any(is_color)
+}
+
 pub(super) fn render_palette_section(doc: &TokenDocument) -> String {
+    let has_dark = Themes::of(doc).dark;
     // Last declaration wins within each theme. The effective dark map also
     // gives us the sorted union, including names only defined in dark mode.
     fn entry(t: &CssToken) -> (&str, &CssToken) {
@@ -285,7 +293,7 @@ pub(super) fn render_palette_section(doc: &TokenDocument) -> String {
         {
             continue;
         }
-        let dark_cell = if !doc.has_dark() {
+        let dark_cell = if !has_dark {
             r#"<span class="sg-empty">No dark theme</span>"#.to_owned()
         } else {
             let status = match base {

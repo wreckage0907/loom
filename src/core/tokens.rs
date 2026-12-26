@@ -175,20 +175,32 @@ pub fn parse_tokens_css(css: &str) -> TokenDocument {
 
 /// The tokens a theme sets for the whole page. Rules for one part of it, such
 /// as `.dark .sidebar`, and rules behind other media conditions are left out.
+/// A dark theme with a selector comes after one that follows the reader's OS.
 pub fn parse_page_tokens(css: &str) -> TokenDocument {
     let chars: Vec<char> = css.chars().collect();
-    let mut doc = TokenDocument::default();
-    let (end, light) = (chars.len(), TokenTheme::Light);
-    parse_rule_list(&chars, 0, end, light, &mut doc, applies_to_page);
+    let parse = |keep: fn(&str) -> bool| {
+        let mut doc = TokenDocument::default();
+        parse_rule_list(&chars, 0, chars.len(), TokenTheme::Light, &mut doc, keep);
+        doc
+    };
+    let mut doc = parse(applies_to_page);
+    let named = parse(|prelude| applies_to_page(prelude) && !follows_os(prelude)).dark;
+    doc.dark
+        .retain(|token| named.iter().all(|other| other.name != token.name));
+    doc.dark.extend(named);
     doc
+}
+
+fn follows_os(prelude: &str) -> bool {
+    prelude
+        .to_ascii_lowercase()
+        .contains("prefers-color-scheme")
 }
 
 fn applies_to_page(prelude: &str) -> bool {
     let lower = prelude.to_ascii_lowercase();
     if lower.starts_with('@') {
-        return lower.contains("prefers-color-scheme")
-            || lower.starts_with("@layer")
-            || lower.starts_with("@supports");
+        return follows_os(&lower) || lower.starts_with("@layer") || lower.starts_with("@supports");
     }
     let page = static_regex!(
         r#"(?:^|,)\s*(?:(?:html|body|:root|:host|\.dark|\.light|\[data-theme\s*=\s*["']?(?:dark|light)["']?\s*\]|:not\([^()]*\))\s*)+(?:,|$)"#
