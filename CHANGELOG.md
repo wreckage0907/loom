@@ -32,6 +32,7 @@ All notable changes to loom. Format: [Keep a Changelog](https://keepachangelog.c
 
 ### Removed
 - The unused `anyhow` dependency.
+- The unused `predicates` dev-dependency.
 
 ## [0.1.1] - 2026-12-07
 

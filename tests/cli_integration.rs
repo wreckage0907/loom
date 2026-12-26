@@ -40,7 +40,8 @@ impl Workspace {
         command
             .env("LOOM_HOME", self.loom_home())
             .env_remove("LOOM_SYSTEM")
-            .current_dir(self.work.path());
+            .current_dir(self.work.path())
+            .timeout(Duration::from_secs(30));
         command
     }
 
@@ -52,7 +53,7 @@ impl Workspace {
 
     fn success_json(&self, args: &[&str]) -> Value {
         let mut command = self.run(args);
-        let assert = command.timeout(Duration::from_secs(30)).assert().success();
+        let assert = command.assert().success();
         let stdout = &assert.get_output().stdout;
         serde_json::from_slice(stdout)
             .unwrap_or_else(|err| panic!("invalid JSON for {args:?}: {err}\n{stdout:?}"))
@@ -351,20 +352,46 @@ fn check_gates_inline_script_style_writes() {
 fn check_missing_file_and_invalid_flag_use_the_exit_code_contract() {
     let ws = Workspace::new();
 
+    let mut command = ws.run(&["check", "/definitely/not/here.html"]);
+    let assert = command.assert().code(3);
+    let output = assert.get_output();
+    assert!(output.stdout.is_empty(), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("error: "), "{stderr}");
+    assert!(stderr.contains("fix: "), "{stderr}");
+    assert!(!stderr.contains('\u{1b}'), "{stderr}");
+
     let mut command = ws.run(&["check", "/definitely/not/here.html", "--json"]);
     let assert = command.assert().code(3);
+    assert!(assert.get_output().stderr.is_empty(), "{assert:?}");
     let value = parse_json(&assert.get_output().stdout);
+    assert_eq!(value["ok"], false);
     assert_eq!(value["error"]["exitCode"], 3);
     assert_eq!(value["error"]["kind"], "not_found");
+    assert!(value["error"]["fix"]
+        .as_str()
+        .is_some_and(|fix| !fix.is_empty()));
 
     let mut command = ws.run(&["list", "--definitely-not-a-flag"]);
-    command.assert().code(2);
+    let assert = command.assert().code(2);
+    let output = assert.get_output();
+    assert!(output.stdout.is_empty(), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("error: "), "{stderr}");
+    assert!(stderr.contains("unexpected argument"), "{stderr}");
+    assert!(stderr.contains("fix: "), "{stderr}");
+    assert!(!stderr.contains('\u{1b}'), "{stderr}");
 
     let mut command = ws.run(&["list", "--definitely-not-a-flag", "--json"]);
     let assert = command.assert().code(2);
+    assert!(assert.get_output().stderr.is_empty(), "{assert:?}");
     let value = parse_json(&assert.get_output().stdout);
+    assert_eq!(value["ok"], false);
     assert_eq!(value["error"]["exitCode"], 2);
     assert_eq!(value["error"]["kind"], "usage");
+    assert!(value["error"]["fix"]
+        .as_str()
+        .is_some_and(|fix| !fix.is_empty()));
 }
 
 #[test]
@@ -427,6 +454,35 @@ fn regenerate_compares_colors_by_name_and_preserves_raw_values() {
     ])
     .assert()
     .success();
+}
+
+#[test]
+fn ci_release_smoke_sequence_passes_locally() {
+    let ws = Workspace::new();
+
+    let version = ws.run(&["--version"]).assert().code(0);
+    assert!(version.get_output().stderr.is_empty());
+    let stdout = String::from_utf8_lossy(&version.get_output().stdout).to_string();
+    assert!(stdout.starts_with("loom "), "{stdout}");
+
+    ws.run(&["doctor"]).assert().code(0);
+    ws.run(&["init", "smoke"]).assert().code(0);
+    ws.run(&[
+        "new",
+        "artboard",
+        "board",
+        "--system",
+        "smoke",
+        "--no-project",
+    ])
+    .assert()
+    .code(0);
+    let checked = ws.run(&["check", "artboard/board"]).assert().code(0);
+    assert!(checked.get_output().stderr.is_empty());
+    ws.run(&["extract", "--print-harvester"]).assert().code(0);
+
+    let completions = ws.run(&["completions", "bash"]).assert().code(0);
+    assert!(!completions.get_output().stdout.is_empty());
 }
 
 #[test]
