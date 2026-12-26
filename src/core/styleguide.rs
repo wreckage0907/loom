@@ -691,6 +691,13 @@ fn render_component_vars(doc: &TokenDocument) -> String {
     let family = pick_family(doc);
     let mono = pick_mono_family(doc);
     let mut css = format!(":root {{\n  --sg-font-body: {family};\n  --sg-font-mono: {mono};\n}}\n");
+    // A dark-only system has only its dark tokens to draw examples with.
+    let dark_only = doc.light.is_empty().then(|| TokenDocument {
+        light: doc.dark.clone(),
+        ..Default::default()
+    });
+    let doc = dark_only.as_ref().unwrap_or(doc);
+    let (family, mono) = (pick_family(doc), pick_mono_family(doc));
     css.push_str(".sg-preview {\n");
     let _ = writeln!(
         css,
@@ -905,7 +912,7 @@ fn render_rules_section(do_rules: &[RuleDisplay], dont_rules: &[RuleDisplay]) ->
 
 const STYLEGUIDE_CHROME_CSS: &str = r##"
 /* ---- loom style-guide chrome (review surface, not the system) ----
-   data-viewer is the reader's theme; data-theme is the system's. */
+   The page has the reader's theme. Each example box has its own. */
 :root, .sg-specimen, .sg-preview {
   color-scheme: light;
   --sg-canvas: #fcfcfb;
@@ -933,7 +940,7 @@ const STYLEGUIDE_CHROME_CSS: &str = r##"
   --sg-pad: 12px;
   --sg-pad-lg: 16px;
 }
-:root[data-viewer="dark"], [data-theme="dark"] .sg-specimen, [data-theme="dark"] .sg-preview {
+:root[data-theme="dark"], .sg-specimen[data-theme="dark"], .sg-preview[data-theme="dark"] {
   color-scheme: dark;
   --sg-canvas: #151515;
   --sg-surface: #1b1b1b;
@@ -1028,11 +1035,11 @@ body { margin: 0; background: var(--sg-canvas); color: var(--sg-ink);
   margin: 0; width: fit-content; }
 .sg-section-head { display: flex; flex-wrap: wrap; align-items: center;
   justify-content: space-between; gap: 12px 24px; }
-.sg-themes { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px;
+.sg-themes, .sg-themes > div { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px;
   margin: 0; font-size: 14px; color: var(--sg-ink-2); }
-.sg-themes[role] { display: none; }
+form.sg-themes { display: none; }
 .sg-ready .sg-themes { display: flex; }
-.sg-themes > span, .sg-themes small { color: var(--sg-ink-3); font-size: 13px; }
+.sg-themes span, .sg-themes small { color: var(--sg-ink-3); font-size: 13px; }
 .sg-themes label { display: inline-flex; align-items: center; gap: 6px;
   padding: 6px 0; cursor: pointer; }
 .sg-themes input { width: 16px; height: 16px; margin: 0; accent-color: var(--sg-accent-hover); }
@@ -1295,7 +1302,7 @@ body { margin: 0; background: var(--sg-canvas); color: var(--sg-ink);
 }
 @media print {
   .sg-shell, .sg-main, .sg-section, .sg-group, .sg-comp { display: block; height: auto; overflow: visible; }
-  .sg-nav, .sg-ready .sg-toggle, .sg-ready .sg-themes[role], .sg-toast { display: none; }
+  .sg-nav, .sg-ready .sg-toggle, .sg-ready form.sg-themes, .sg-toast { display: none; }
   .sg-comp-details::details-content { content-visibility: visible; }
   .sg-section > * { margin: 12px 0; }
   .sg-colors tr, .sg-rule, .sg-type-row { break-inside: avoid; }
@@ -1307,7 +1314,7 @@ body { margin: 0; background: var(--sg-canvas); color: var(--sg-ink);
 /// the token examples stay legible; the theme control says this is a preview.
 const STYLEGUIDE_LIGHT_ONLY_DARK_CSS: &str = r#"
 /* light-only system: dark mode is a loom preview, not a system theme */
-[data-theme="dark"] .sg-preview {
+.sg-preview[data-theme="dark"] {
   --pv-primary: var(--sg-accent);
   --pv-primary-ink: var(--sg-canvas);
   --pv-surface: var(--sg-surface);
@@ -1393,19 +1400,13 @@ const GUIDE_SCRIPT: &str = r#"
   });
 
   const components = sections.find(section => section.id === 'components');
-  const themes = components.querySelector(':scope > .sg-section-head > .sg-themes');
-  let viewer = 'light';
-  // The guide's own colors follow the viewer. The system's theme does too,
-  // except in Components, where the previews have their own control.
-  function applyThemes() {
-    const picked = themes.querySelector('input:checked');
-    const preview = picked ? picked.value : themes.dataset.only;
-    const theme = components.classList.contains('sg-active') ? preview : viewer;
-    root.setAttribute('data-viewer', viewer);
-    root.setAttribute('data-theme', theme);
-    root.classList.toggle('dark', theme === 'dark');
-  }
-  themes.addEventListener('change', applyThemes);
+  const previews = components.querySelectorAll(':scope > .sg-preview, :scope > .sg-comp > .sg-frame > .sg-specimen');
+  components.querySelector(':scope > .sg-section-head > .sg-themes').addEventListener('change', event => {
+    for (const preview of previews) {
+      preview.setAttribute('data-theme', event.target.value);
+      preview.classList.toggle('dark', event.target.value === 'dark');
+    }
+  });
 
   function navigate(moveFocus) {
     const id = location.hash.slice(1);
@@ -1420,7 +1421,6 @@ const GUIDE_SCRIPT: &str = r#"
         link.removeAttribute('aria-current');
       }
     }
-    applyThemes();
     clearSearch();
     picker.setAttribute('aria-expanded', 'false');
     root.classList.add('sg-ready');
@@ -1441,8 +1441,8 @@ const GUIDE_SCRIPT: &str = r#"
   var toast = document.getElementById('sg-toast');
   var timer = null;
   function remember(theme) {
-    viewer = theme;
-    applyThemes();
+    root.setAttribute('data-theme', theme);
+    root.classList.toggle('dark', theme === 'dark');
     button.setAttribute('aria-pressed', theme === 'dark' ? 'true' : 'false');
     button.textContent = theme === 'dark' ? '☀ Light' : '☾ Dark';
   }
@@ -1478,7 +1478,7 @@ const GUIDE_SCRIPT: &str = r#"
     }
   }
   button.addEventListener('click', function () {
-    remember(viewer === 'dark' ? 'light' : 'dark');
+    remember(root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark');
   });
   document.addEventListener('click', function (event) {
     var target = event.target;
@@ -1569,11 +1569,11 @@ pub fn render_style_guide(input: &StyleGuideInput<'_>) -> String {
     let recipes = input.components.filter(|set| !set.components.is_empty());
     let components = recipes.map_or_else(
         || previews::render_examples(input.token_doc),
-        |set| previews::render_recipes(set, input.slug),
+        |set| previews::render_recipes(set, input.token_doc, input.slug),
     );
     let recipe_css = recipes.map(previews::recipes_css).unwrap_or_default();
     let theme_picker = previews::render_theme_picker(input.token_doc, recipes.is_some());
-    let os_theme_css = previews::os_theme_css(input.token_doc, input.tokens_css);
+    let preview_tokens = previews::preview_tokens_css(input.tokens_css);
     let mut rules = render_rules_section(input.do_rules, input.dont_rules);
     let _ = write!(
         rules,
@@ -1660,14 +1660,14 @@ pub fn render_style_guide(input: &StyleGuideInput<'_>) -> String {
 
     format!(
         r#"<!doctype html>
-<html lang="en" data-theme="light" data-viewer="light">
+<html lang="en" data-theme="light">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{name} — loom style guide</title>
 <style>
 {manifest}{tokens_css}
-{os_theme_css}{STYLEGUIDE_CHROME_CSS}
+{preview_tokens}{STYLEGUIDE_CHROME_CSS}
 {preview_css}
 {recipe_css}
 {light_only_css}</style>

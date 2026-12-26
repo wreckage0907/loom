@@ -7,7 +7,7 @@ use std::fmt::Write as _;
 use super::{esc, is_safe_var_name, sanitize_style_payload};
 use crate::core::components::ComponentSet;
 use crate::core::css_lexer::lex_css;
-use crate::core::tokens::TokenDocument;
+use crate::core::tokens::{parse_page_tokens, TokenDocument};
 
 /// The preview theme control. It offers the themes the system defines, or says
 /// that there is only one. Token examples may also use Loom's own dark colors,
@@ -25,10 +25,21 @@ pub(super) fn render_theme_picker(doc: &TokenDocument, has_recipes: bool) -> Str
         (_, false) => "Dark <small>Loom preview</small>",
     };
     format!(
-        r#"<div class="sg-themes" role="radiogroup" aria-label="Preview theme"><span aria-hidden="true">Preview theme</span>
+        r#"<form class="sg-themes" autocomplete="off"><div role="radiogroup" aria-label="Preview theme"><span aria-hidden="true">Preview theme</span>
 <label><input type="radio" name="sg-preview-theme" value="light" checked>Light</label>
-<label><input type="radio" name="sg-preview-theme" value="dark">{dark}</label></div>"#
+<label><input type="radio" name="sg-preview-theme" value="dark">{dark}</label></div></form>"#
     )
+}
+
+/// An example box carries its own theme, so the rest of the guide never
+/// changes with it and a dark-only system is dark in print and without scripts.
+fn open_box(class: &str, doc: &TokenDocument) -> String {
+    let (dark, theme) = if doc.light.is_empty() && doc.has_dark() {
+        (" dark", "dark")
+    } else {
+        ("", "light")
+    };
+    format!(r#"<div class="{class}{dark}" data-theme="{theme}">"#)
 }
 
 /// Generic parts for a system without recipes.
@@ -38,10 +49,11 @@ pub(super) fn render_examples(doc: &TokenDocument) -> String {
     } else {
         " The system has no dark theme, so the dark preview uses Loom's viewer colors."
     };
+    let preview = open_box("sg-preview", doc);
     format!(
         r#"<span class="sg-section-note">Illustrative examples · this system has no component recipes</span>
 <p class="sg-comp-summary">Loom drew these from the system's tokens to show them working together. They are not components you can import.{dark}</p>
-<div class="sg-preview">
+{preview}
   <div class="pv-row">
     <button class="pv-btn pv-btn-primary" type="button">Primary action</button>
     <button class="pv-btn pv-btn-secondary" type="button">Secondary</button>
@@ -67,8 +79,9 @@ pub(super) fn render_examples(doc: &TokenDocument) -> String {
 /// The system's own component recipes: an index, then one row per recipe with
 /// its name, its frozen specimen and everything needed to reuse it. Specimen
 /// HTML is the system's own file, inserted as-is (it is the thing being shown).
-pub(super) fn render_recipes(set: &ComponentSet, slug: &str) -> String {
+pub(super) fn render_recipes(set: &ComponentSet, doc: &TokenDocument, slug: &str) -> String {
     let mut html = String::new();
+    let preview = open_box("sg-specimen", doc);
     let source = set
         .manifest
         .source
@@ -153,9 +166,9 @@ pub(super) fn render_recipes(set: &ComponentSet, slug: &str) -> String {
         let _ = writeln!(
             html,
             r#"<article class="sg-comp" id="component-{name}" tabindex="-1"><div class="sg-comp-head"><h3 class="sg-comp-title">{title}</h3>{root}</div>
-<div class="sg-specimen">
+<div class="sg-frame">{preview}
 {specimen}
-</div>
+</div></div>
 <details class="sg-comp-details"><summary aria-label="Guidance and code for {title}">Guidance and code</summary>
 <p class="sg-comp-summary">{summary}</p>{notes}
 <dl class="sg-comp-facts">{facts}</dl></details></article>"#,
@@ -169,13 +182,14 @@ pub(super) fn render_recipes(set: &ComponentSet, slug: &str) -> String {
 
 /// Recipe CSS plus the optional specimen canvas (a token, never a literal).
 pub(super) fn recipes_css(set: &ComponentSet) -> String {
-    // The document root is outside @scope. Put recipe aliases on each specimen instead.
+    // The document root is outside @scope, so recipe aliases go on the box that
+    // has the theme. It sits inside the scope for `.dark .button` to match.
     let mut bundle = set.bundle_css();
     for span in lex_css(&bundle).root_selectors.iter().rev() {
-        bundle.replace_range(span.start..span.end, ":scope");
+        bundle.replace_range(span.start..span.end, ".sg-specimen");
     }
     let mut css = format!(
-        "@scope (.sg-specimen) {{\n{}\n}}\n",
+        "@scope (.sg-frame) {{\n{}\n}}\n",
         sanitize_style_payload(&bundle)
     );
     if let Some(canvas) = set
@@ -189,27 +203,51 @@ pub(super) fn recipes_css(set: &ComponentSet) -> String {
     css
 }
 
-/// A dark theme declared with `prefers-color-scheme` follows the reader's OS,
-/// so no attribute can select it. Repeat what it changes, for both themes,
-/// under the attribute the guide sets.
-pub(super) fn os_theme_css(doc: &TokenDocument, tokens_css: &str) -> String {
-    if !doc.has_dark()
-        || !tokens_css
-            .to_ascii_lowercase()
-            .contains("prefers-color-scheme")
-    {
+/// What each theme changes, repeated on the example boxes. The system's own
+/// selectors may only match the page root or follow the reader's OS.
+pub(super) fn preview_tokens_css(tokens_css: &str) -> String {
+    let page = parse_page_tokens(tokens_css);
+    let (light, dark) = (page.light_map(), page.dark_map());
+    let mut themed: BTreeSet<&str> = dark.keys().map(String::as_str).collect();
+    if themed.is_empty() {
         return String::new();
     }
-    let changed: BTreeSet<&str> = doc.dark.iter().map(|token| token.name.as_str()).collect();
-    let mut css = String::new();
-    for (theme, tokens) in [("light", &doc.light), ("dark", &doc.dark)] {
-        let _ = writeln!(css, ":root[data-theme=\"{theme}\"] {{");
-        for token in tokens {
-            if changed.contains(token.name.as_str()) && is_safe_var_name(&token.name) {
-                let _ = writeln!(css, "  {}: {};", token.name, token.value);
+    // An alias is resolved where it is declared. Repeat the ones that lead to
+    // a themed token, or they would keep the page's value.
+    loop {
+        let known = themed.len();
+        for (name, value) in &light {
+            if var_names(value).any(|read| themed.contains(read)) {
+                themed.insert(name);
             }
+        }
+        if themed.len() == known {
+            break;
+        }
+    }
+    let mut css = String::new();
+    for theme in ["light", "dark"] {
+        let _ = writeln!(
+            css,
+            ".sg-specimen[data-theme=\"{theme}\"], .sg-preview[data-theme=\"{theme}\"] {{"
+        );
+        for name in themed.iter().filter(|name| is_safe_var_name(name)) {
+            let own = dark.get(*name).filter(|_| theme == "dark");
+            let value = own.or_else(|| light.get(*name));
+            let value = value.map_or("initial", String::as_str);
+            let _ = writeln!(css, "  {name}: {value};");
         }
         css.push_str("}\n");
     }
     sanitize_style_payload(&css)
+}
+
+/// The custom properties a value reads.
+fn var_names(value: &str) -> impl Iterator<Item = &str> {
+    let calls = value.split("var(").skip(1);
+    calls.filter_map(|call| {
+        call.trim_start()
+            .split(|c: char| c == ',' || c == ')' || c.is_whitespace())
+            .next()
+    })
 }

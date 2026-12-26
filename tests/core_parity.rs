@@ -492,6 +492,7 @@ fn preview_themes_are_labeled_by_what_the_system_defines() {
         (LIGHT, true, 0, Some("Light only")),
         (LIGHT, false, 2, Some("Loom preview")),
         (dark_only.as_str(), true, 0, Some("Dark only")),
+        (dark_only.as_str(), false, 0, Some("Dark only")),
     ] {
         let html = recipe_guide(css, recipes);
         let section = components_section(&html);
@@ -520,25 +521,120 @@ fn a_tokens_only_system_is_shown_as_examples_not_components() {
     assert!(!section.contains("sg-comp\"") && !section.contains("loom component"));
 }
 
-#[test]
-fn a_theme_set_by_the_os_can_still_be_chosen() {
-    let media = format!("{LIGHT} @media (prefers-color-scheme: dark) {{ :root {{ {DARK} }} }}");
-    let html = recipe_guide(&media, true);
-    let rule = |theme: &str| {
-        let (_, rest) = html
-            .split_once(&format!(":root[data-theme=\"{theme}\"] {{"))
-            .expect(theme);
-        rest.split_once('}').unwrap().0.to_owned()
-    };
-    assert!(rule("dark").contains("--color-bg: #111;"));
-    assert!(rule("light").contains("--color-bg: #fff;"));
-    assert!(
-        !rule("light").contains("--color-primary"),
-        "only restore what the dark theme changes"
-    );
+/// The tokens an example box declares for one preview theme.
+fn preview_tokens<'a>(html: &'a str, theme: &str) -> &'a str {
+    let start = format!(".sg-preview[data-theme=\"{theme}\"] {{\n");
+    let (_, rest) = html.split_once(&start).expect("preview tokens");
+    rest.split_once('}').expect("end of rule").0
+}
 
-    let attribute = format!("{LIGHT} [data-theme=\"dark\"] {{ {DARK} }}");
-    assert!(!recipe_guide(&attribute, true).contains(":root[data-theme="));
+#[test]
+fn every_way_to_declare_a_dark_theme_reaches_the_previews() {
+    for dark in [
+        "[data-theme=\"dark\"] { DARK }",
+        ":root[data-theme=dark] { DARK }",
+        ".dark { DARK }",
+        "html.dark, .other { DARK }",
+        "body.dark { DARK }",
+        "body[data-theme='dark'] { DARK }",
+        "@media (prefers-color-scheme: dark) { :root { DARK } }",
+        "@media (prefers-color-scheme: dark) { :root:not([data-theme=\"light\"]) { DARK } }",
+        "@layer base { .dark { DARK } }",
+    ] {
+        let css = format!("{LIGHT} {}", dark.replace("DARK", DARK));
+        let html = recipe_guide(&css, true);
+        assert!(
+            preview_tokens(&html, "dark").contains("--color-bg: #111;"),
+            "{dark}"
+        );
+        let light = preview_tokens(&html, "light");
+        assert!(light.contains("--color-bg: #fff;"), "{dark}");
+        assert!(
+            !light.contains("--color-primary"),
+            "only repeat what the theme changes: {dark}"
+        );
+    }
+    assert!(!recipe_guide(LIGHT, true).contains(".sg-preview[data-theme=\"light\"]"));
+}
+
+#[test]
+fn previews_only_take_tokens_that_apply_to_the_whole_page() {
+    let css = format!(
+        "{LIGHT} @media (prefers-color-scheme: dark) {{ :root {{ --color-primary: #0f0; }} \
+         .sidebar {{ --color-primary: #f00; }} }} .dark .card {{ --color-primary: #f0f; }} \
+         @media (prefers-contrast: more) {{ :root {{ --color-primary: #000; }} }}"
+    );
+    let html = recipe_guide(&css, true);
+    assert_eq!(
+        preview_tokens(&html, "dark").trim(),
+        "--color-primary: #0f0;"
+    );
+    assert_eq!(
+        preview_tokens(&html, "light").trim(),
+        "--color-primary: #369;"
+    );
+}
+
+#[test]
+fn previews_clear_dark_only_tokens_and_resolve_aliases_again() {
+    let css = format!(
+        "{LIGHT} :root {{ --ink: #123; --title: var(--ink); --heading: var( --title, #369 ); }} \
+         .dark {{ --ink: #eee; --glow: #0f0; }}"
+    );
+    let html = recipe_guide(&css, true);
+    let light = preview_tokens(&html, "light");
+    assert!(light.contains("--glow: initial;"));
+    assert!(light.contains("--ink: #123;"));
+    let dark = preview_tokens(&html, "dark");
+    assert!(dark.contains("--glow: #0f0;"));
+    // An alias is resolved where it is declared, so it has to be repeated.
+    for theme in [light, dark] {
+        assert!(theme.contains("--title: var(--ink);"));
+        assert!(theme.contains("--heading: var( --title, #369 );"));
+    }
+}
+
+#[test]
+fn a_dark_only_system_is_previewed_dark_with_its_own_tokens() {
+    let css = format!(".dark {{ {DARK} --color-primary: #69c; }}");
+    // Dark from the start, so printing and disabled JavaScript show it too.
+    let recipes = recipe_guide(&css, true);
+    assert_eq!(
+        recipes
+            .matches("class=\"sg-specimen dark\" data-theme=\"dark\"")
+            .count(),
+        2
+    );
+    let examples = recipe_guide(&css, false);
+    assert!(examples.contains("class=\"sg-preview dark\" data-theme=\"dark\""));
+    assert!(components_section(&examples).contains("Dark only"));
+    assert!(examples.contains("--pv-primary: var(--color-primary);"));
+    assert!(examples.contains("--pv-surface: var(--color-bg);"));
+}
+
+#[test]
+fn preview_theme_belongs_to_the_examples_not_the_page() {
+    let html = recipe_guide(&format!("{LIGHT} .dark {{ {DARK} }}"), true);
+    assert!(html.contains("<html lang=\"en\" data-theme=\"light\">"));
+    let section = components_section(&html);
+    assert_eq!(
+        section
+            .matches("class=\"sg-specimen\" data-theme=\"light\"")
+            .count(),
+        2
+    );
+    // `.dark .demo-button` can only match below the scope root.
+    assert!(html.contains("@scope (.sg-frame)"));
+    assert_eq!(
+        section
+            .matches("<div class=\"sg-frame\"><div class=\"sg-specimen\"")
+            .count(),
+        2
+    );
+    // Its own form keeps a specimen's radio buttons out of the picker's group.
+    let (_, picker) = section.split_once("<form class=\"sg-themes\"").unwrap();
+    let (picker, _) = picker.split_once("</form>").unwrap();
+    assert_eq!(picker.matches("name=\"sg-preview-theme\"").count(), 2);
 }
 
 #[test]
@@ -579,7 +675,7 @@ fn recipe_root_aliases_are_scoped_and_still_checked() {
         font_weights: &[],
         components: Some(&set),
     });
-    assert!(html.contains(":scope { --action: var(--color-primary); }"));
+    assert!(html.contains(".sg-specimen { --action: var(--color-primary); }"));
     assert_strict_clean("recipe aliases", &check_artifact_strict(&html, css));
     let broken = html.replace("--action: var(--color-primary)", "--action: #123abc");
     assert!(check_artifact_strict(&broken, css)

@@ -21,7 +21,7 @@ use loom::core::normalize::{
     extract_colors, extract_lengths, format_px, normalize_px, parse_color_string, parse_hex, Rgba,
 };
 use loom::core::styleguide::{render_style_guide, StyleGuideInput};
-use loom::core::tokens::{parse_tokens_css, rename_token_in_css};
+use loom::core::tokens::{parse_page_tokens, parse_tokens_css, rename_token_in_css};
 use loom::harvest::parse_eval_output;
 use proptest::prelude::*;
 use proptest::test_runner::{Config, RngSeed};
@@ -178,6 +178,25 @@ proptest! {
         prop_assert_eq!(row.contains("background-color: #abc"), !defined);
         let size_row = format!(r#"id="color--{role}-size""#);
         prop_assert!(!html.contains(&size_row));
+    }
+
+    #[test]
+    fn page_tokens_are_the_ones_outside_a_part_of_the_page(
+        rules in prop::collection::vec((0usize..6, "--[a-z]{1,6}", "#[0-9a-f]{3}"), 0..8),
+        noise in "[ -~]{0,20}",
+    ) {
+        let page = [":root", ".dark", "[data-theme=\"dark\"]"];
+        let part = [".card", ".dark .card", "nav[data-theme=\"dark\"]"];
+        let css: String = rules
+            .iter()
+            .map(|(i, name, value)| {
+                let selector = page.iter().chain(&part).nth(*i).unwrap();
+                format!("{selector} {{ {name}: {value}; }}\n")
+            })
+            .collect();
+        let expected = rules.iter().filter(|(i, ..)| *i < page.len()).count();
+        prop_assert_eq!(parse_page_tokens(&css).count(), expected);
+        prop_assert!(parse_page_tokens(&(noise + &css)).count() <= rules.len());
     }
 
     #[test]

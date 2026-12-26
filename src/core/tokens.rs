@@ -168,8 +168,32 @@ fn selector_is_dark_media(selector: &str) -> bool {
 pub fn parse_tokens_css(css: &str) -> TokenDocument {
     let chars: Vec<char> = css.chars().collect();
     let mut doc = TokenDocument::default();
-    parse_rule_list(&chars, 0, chars.len(), TokenTheme::Light, &mut doc, true);
+    let all = |_: &str| true;
+    parse_rule_list(&chars, 0, chars.len(), TokenTheme::Light, &mut doc, all);
     doc
+}
+
+/// The tokens a theme sets for the whole page. Rules for one part of it, such
+/// as `.dark .sidebar`, and rules behind other media conditions are left out.
+pub fn parse_page_tokens(css: &str) -> TokenDocument {
+    let chars: Vec<char> = css.chars().collect();
+    let mut doc = TokenDocument::default();
+    let (end, light) = (chars.len(), TokenTheme::Light);
+    parse_rule_list(&chars, 0, end, light, &mut doc, applies_to_page);
+    doc
+}
+
+fn applies_to_page(prelude: &str) -> bool {
+    let lower = prelude.to_ascii_lowercase();
+    if lower.starts_with('@') {
+        return lower.contains("prefers-color-scheme")
+            || lower.starts_with("@layer")
+            || lower.starts_with("@supports");
+    }
+    let page = static_regex!(
+        r#"(?:^|,)\s*(?:(?:html|body|:root|:host|\.dark|\.light|\[data-theme\s*=\s*["']?(?:dark|light)["']?\s*\]|:not\([^()]*\))\s*)+(?:,|$)"#
+    );
+    page.is_match(&lower)
 }
 
 fn parse_rule_list(
@@ -178,8 +202,9 @@ fn parse_rule_list(
     end: usize,
     parent_theme: TokenTheme,
     doc: &mut TokenDocument,
-    top_level: bool,
+    keep: impl Fn(&str) -> bool + Copy,
 ) {
+    let top_level = start == 0;
     let mut i = start;
     while i < end {
         while i < end && chars[i].is_whitespace() {
@@ -256,13 +281,17 @@ fn parse_rule_list(
                 };
                 let body_start = i + 1;
                 let selector = prelude.trim();
+                if !keep(selector) {
+                    i = close + 1;
+                    continue;
+                }
                 if selector.starts_with('@') {
                     let child = if selector_is_dark_media(selector) {
                         TokenTheme::Dark
                     } else {
                         parent_theme
                     };
-                    parse_rule_list(chars, body_start, close, child, doc, false);
+                    parse_rule_list(chars, body_start, close, child, doc, keep);
                 } else {
                     let theme = if selector_is_dark(selector) || parent_theme == TokenTheme::Dark {
                         TokenTheme::Dark
@@ -929,6 +958,34 @@ mod tests {
 
     fn sample_agg() -> AggregatedTokens {
         build_tokens(&sample_harvest())
+    }
+
+    #[test]
+    fn page_tokens_come_from_the_root_or_body_in_either_theme() {
+        for page in [
+            ":root",
+            "html",
+            "BODY.dark",
+            ".light",
+            "html[data-theme=\"dark\"] body",
+            ":root:not([data-theme='light'])",
+            ".card, :root",
+        ] {
+            let css = format!("{page} {{ --a: 1px; }}");
+            assert_eq!(parse_page_tokens(&css).count(), 1, "{page}");
+        }
+        for part in [
+            ".card",
+            ".darker",
+            ".dark .card",
+            "body.compact",
+            "[data-theme=\"ocean\"]",
+            "@media (min-width: 800px) { :root",
+        ] {
+            let css = format!("{part} {{ --a: 1px; }}}}");
+            assert_eq!(parse_page_tokens(&css).count(), 0, "{part}");
+            assert_eq!(parse_tokens_css(&css).count(), 1, "{part}");
+        }
     }
 
     #[test]
