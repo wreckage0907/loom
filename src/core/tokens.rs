@@ -139,7 +139,10 @@ fn find_block_end(chars: &[char], open: usize, end: usize) -> Option<usize> {
 }
 
 fn selector_is_dark(selector: &str) -> bool {
+    // `:root:not([data-theme="dark"])` names the dark theme to leave it out.
+    let excluded = static_regex!(r":not\((?:[^()]|\([^()]*\))*\)");
     let lower = selector.to_ascii_lowercase();
+    let lower = excluded.replace_all(&lower, "");
     if lower.contains("[data-theme=\"dark\"]")
         || lower.contains("[data-theme='dark']")
         || lower.contains("[data-theme=dark]")
@@ -164,11 +167,27 @@ fn selector_is_dark_media(selector: &str) -> bool {
     lower.contains("prefers-color-scheme") && lower.contains("dark")
 }
 
+/// A step through the rules of a `tokens.css`, in source order.
+pub enum TokenStep<'a> {
+    /// Into an at-rule that holds other rules, such as `@media (…)`.
+    Enter(&'a str),
+    Leave,
+    /// A selector and the tokens it declares.
+    Rule(&'a str, &'a [CssToken]),
+}
+
 /// Parse a `tokens.css` document into light and dark token lists.
 pub fn parse_tokens_css(css: &str) -> TokenDocument {
+    walk_tokens_css(css, &mut |_| {})
+}
+
+/// Parse a `tokens.css` document and visit its rules, for a caller that needs
+/// the selectors and conditions that the two lists leave out.
+pub fn walk_tokens_css(css: &str, visit: &mut dyn FnMut(TokenStep<'_>)) -> TokenDocument {
     let chars: Vec<char> = css.chars().collect();
     let mut doc = TokenDocument::default();
-    parse_rule_list(&chars, 0, chars.len(), TokenTheme::Light, &mut doc, true);
+    let (end, light) = (chars.len(), TokenTheme::Light);
+    parse_rule_list(&chars, 0, end, light, &mut doc, visit);
     doc
 }
 
@@ -178,8 +197,9 @@ fn parse_rule_list(
     end: usize,
     parent_theme: TokenTheme,
     doc: &mut TokenDocument,
-    top_level: bool,
+    visit: &mut dyn FnMut(TokenStep<'_>),
 ) {
+    let top_level = start == 0;
     let mut i = start;
     while i < end {
         while i < end && chars[i].is_whitespace() {
@@ -262,7 +282,9 @@ fn parse_rule_list(
                     } else {
                         parent_theme
                     };
-                    parse_rule_list(chars, body_start, close, child, doc, false);
+                    visit(TokenStep::Enter(selector));
+                    parse_rule_list(chars, body_start, close, child, doc, visit);
+                    visit(TokenStep::Leave);
                 } else {
                     let theme = if selector_is_dark(selector) || parent_theme == TokenTheme::Dark {
                         TokenTheme::Dark
@@ -270,6 +292,7 @@ fn parse_rule_list(
                         TokenTheme::Light
                     };
                     let tokens = parse_declarations(chars, body_start, close, theme);
+                    visit(TokenStep::Rule(selector, &tokens));
                     match theme {
                         TokenTheme::Light => doc.light.extend(tokens),
                         TokenTheme::Dark => doc.dark.extend(tokens),
@@ -929,6 +952,52 @@ mod tests {
 
     fn sample_agg() -> AggregatedTokens {
         build_tokens(&sample_harvest())
+    }
+
+    #[test]
+    fn a_selector_that_excludes_dark_is_light() {
+        for (selector, dark) in [
+            (":root:not([data-theme=dark])", false),
+            (
+                "[data-theme=light], :root:not([data-theme=\"dark\"])",
+                false,
+            ),
+            (":root:NOT(.dark)", false),
+            (":root:not(:is(.dark, .dim))", false),
+            (".dark:not(.dim)", true),
+            (":root:not(.light).dark", true),
+            (":root:is(.dark, .dim)", true),
+            (".darkest", false),
+        ] {
+            assert_eq!(selector_is_dark(selector), dark, "{selector}");
+        }
+        // Merging a dark theme replaces dark blocks only.
+        let light = ":root:not([data-theme=dark]) { --a: 1px; }";
+        assert_eq!(remove_dark_blocks(light), light);
+    }
+
+    #[test]
+    fn walking_visits_rules_with_their_conditions_in_order() {
+        let css = "/* a */ :root { --a: 1px; } @layer base { @media print { .dark { --b: 2px; --c: 3px } } } p { color: red }";
+        let mut steps = Vec::new();
+        let doc = walk_tokens_css(css, &mut |step| {
+            steps.push(match step {
+                TokenStep::Enter(prelude) => format!("{prelude} {{"),
+                TokenStep::Leave => "}".into(),
+                TokenStep::Rule(selector, tokens) => format!("{selector} {}", tokens.len()),
+            });
+        });
+        let expected = [
+            ":root 1",
+            "@layer base {",
+            "@media print {",
+            ".dark 2",
+            "}",
+            "}",
+            "p 0",
+        ];
+        assert_eq!(steps, expected);
+        assert_eq!(doc, parse_tokens_css(css));
     }
 
     #[test]

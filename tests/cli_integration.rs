@@ -383,8 +383,8 @@ fn regenerate_replaces_cached_guide_with_offline_sections() {
     assert!(!html.contains("Old guide"));
     assert!(html.contains("Travel &amp; &lt;maps&gt;"));
     assert!(html.contains("Offline snapshot"));
-    assert!(html.contains("Light only · dark preview"));
-    assert!(html.contains("aria-label=\"Search sections\""));
+    assert!(html.contains("<dd>Light only</dd>"));
+    assert!(html.contains("aria-label=\"Search the guide\""));
     assert!(!html.contains("href=\"#elevation\""));
     assert!(!html.contains("id=\"elevation\""));
     let report = ws.success_json(&[
@@ -950,7 +950,7 @@ fn recipe_roots_and_specimen_ids_stay_local_to_the_guide_preview() {
     assert!(guide.contains(r##"href="#rules""##));
     assert!(guide.contains(":scope > #components > .sg-comp"));
     assert!(guide.contains("sections.find(section => section.id === id)"));
-    assert!(guide.contains(":scope { --demo-action: var(--color-primary); }"));
+    assert!(guide.contains(".sg-box { --demo-action: var(--color-primary); }"));
     assert_eq!(
         read(ws.system_dir("demo").join("components/button.css")),
         css
@@ -994,7 +994,7 @@ fn context_new_show_and_style_guide_use_the_recipes() {
     let guide = read(ws.system_dir("demo").join("style-guide.html"));
     assert_eq!(guide.matches("id=\"component-button\"").count(), 1);
     assert_eq!(guide.matches("href=\"#component-button\"").count(), 1);
-    assert!(guide.contains("@scope (.sg-specimen)"));
+    assert!(guide.contains("@scope (.sg-frame)"));
     ws.run(&[
         "check",
         ws.system_dir("demo")
@@ -1040,6 +1040,31 @@ fn context_new_show_and_style_guide_use_the_recipes() {
         "recipe edit makes the guide stale"
     );
     assert_eq!(opened["check_pass"], Value::Bool(false));
+}
+
+#[test]
+fn guide_previews_have_their_own_theme_and_a_reusable_command() {
+    let ws = Workspace::new();
+    demo_with_button(&ws);
+    let tokens = ws.system_dir("demo").join("tokens.css");
+    let css = read(&tokens) + "\n[data-theme=\"dark\"] { --color-bg: #111827; }\n";
+    fs::write(&tokens, css).unwrap();
+    let opened = ws.success_json(&["open", "demo", "--no-open", "--regenerate", "--json"]);
+    assert_eq!(opened["check_pass"], Value::Bool(true));
+    let guide = read(ws.system_dir("demo").join("style-guide.html"));
+
+    // the preview theme is set on each example, never on the page
+    assert!(guide.contains("<html lang=\"en\" data-theme=\"light\">"));
+    assert!(guide.contains("<div class=\"sg-specimen sg-box\" data-theme=\"light\">"));
+    assert!(guide.contains("\n[data-theme=\"dark\"] {\n  --color-bg: #111827;\n}"));
+    assert!(guide.contains("aria-label=\"Preview theme\""));
+
+    // the printed command works from any directory
+    let command = "loom component button --system demo";
+    assert!(guide.contains(&format!("data-copy=\"{command}\"")));
+    let args: Vec<&str> = command.split(' ').skip(1).collect();
+    let printed = ws.run(&args).assert().success();
+    assert!(String::from_utf8_lossy(&printed.get_output().stdout).contains(".demo-button"));
 }
 
 #[test]

@@ -371,6 +371,348 @@ fn penny_style_guide_and_artboard_are_strict_clean() {
     assert_strict_clean("penny artboard", &report);
 }
 
+/// A guide for two recipes: one with every manifest field and a wide example,
+/// one with only the required fields.
+fn recipe_guide(css: &str, with_recipes: bool) -> String {
+    let button = ComponentSpec {
+        name: "button".into(),
+        title: "Button".into(),
+        summary: "Use one primary action per view.".into(),
+        source: Some("src/Button.vue".into()),
+        import: Some("import { Button } from 'demo-ui'".into()),
+        code: Some("<Button variant=\"solid\">Save</Button>".into()),
+        root: Some("demo-button".into()),
+        variants: vec!["solid".into(), "ghost".into()],
+        sizes: vec!["sm".into(), "lg".into()],
+        states: vec!["hover".into(), "disabled".into()],
+        notes: vec!["Never two primaries.".into()],
+    };
+    let tab_bar = ComponentSpec {
+        name: "tab-bar".into(),
+        title: "Tabs".into(),
+        summary: "Switch between panels.".into(),
+        ..Default::default()
+    };
+    let wide = "<a class=\"demo-tab\" href=\"#\">Quarterly report</a>\n".repeat(40);
+    let set = ComponentSet {
+        manifest: ComponentManifest {
+            version: 1,
+            prefix: None,
+            canvas: Some("--color-bg".into()),
+            source: None,
+            components: vec![button.clone(), tab_bar.clone()],
+        },
+        components: vec![
+            Component {
+                spec: button,
+                css: ".demo-button { background: var(--color-primary); }".into(),
+                html: "<button class=\"demo-button\">Save</button>\n<button class=\"demo-button is-hover\">Save</button>".into(),
+            },
+            Component {
+                spec: tab_bar,
+                css: ".demo-tab { color: var(--color-text); white-space: nowrap; }".into(),
+                html: wide,
+            },
+        ],
+    };
+    let doc = parse_tokens_css(css);
+    let html = render_style_guide(&StyleGuideInput {
+        slug: "demo",
+        name: "Demo",
+        description: None,
+        provenance: "",
+        tokens_css: css,
+        token_doc: &doc,
+        check_pass: None,
+        do_rules: &[],
+        dont_rules: &[],
+        font_weights: &[],
+        components: with_recipes.then_some(&set),
+    });
+    assert_strict_clean("component previews", &check_artifact_strict(&html, css));
+    html
+}
+
+const LIGHT: &str = ":root { --color-bg: #fff; --color-text: #123; --color-primary: #369; }";
+const DARK: &str = "--color-bg: #111; --color-text: #eee;";
+
+/// The Components section's markup.
+fn components_section(html: &str) -> &str {
+    let (_, rest) = html.split_once("id=\"components\"").expect("section");
+    rest.split_once("<section").expect("next section").0
+}
+
+#[test]
+fn recipe_rows_show_the_specimen_first_and_keep_every_fact() {
+    let html = recipe_guide(LIGHT, true);
+    let section = components_section(&html);
+    assert_eq!(section.matches("<article class=\"sg-comp\"").count(), 2);
+    assert!(section.contains("id=\"component-tab-bar\""));
+    assert_eq!(section.matches("Quarterly report").count(), 40);
+    let row = section
+        .split_once("id=\"component-button\"")
+        .unwrap()
+        .1
+        .split_once("</article>")
+        .unwrap()
+        .0;
+    let (visible, details) = row.split_once("<details").expect("details");
+    let title = visible.find(">Button</h3>").expect("title");
+    assert!(title < visible.find("demo-button is-hover").expect("specimen"));
+    assert!(visible.contains(".demo-button</code>"));
+    for fact in [
+        "Use one primary action per view.",
+        "Never two primaries.",
+        "solid, ghost",
+        "sm, lg",
+        "hover, disabled",
+    ] {
+        assert!(!visible.contains(fact) && details.contains(fact), "{fact}");
+    }
+    for copied in [
+        "import { Button } from &#39;demo-ui&#39;",
+        "&lt;Button variant=&quot;solid&quot;&gt;Save&lt;/Button&gt;",
+        "src/Button.vue",
+        "loom component button --system demo",
+    ] {
+        assert!(
+            details.contains(&format!("data-copy=\"{copied}\"")),
+            "{copied}"
+        );
+    }
+}
+
+#[test]
+fn preview_themes_are_labeled_by_what_the_system_defines() {
+    let both = format!("{LIGHT} [data-theme=\"dark\"] {{ {DARK} }}");
+    let dark_only = format!(".dark {{ {DARK} --color-primary: #69c; }}");
+    // Spacing shared by every theme is not a light theme.
+    let dark_and_shared = format!(":root {{ --space-4: 16px; }} {dark_only}");
+    // Neither is a keyword that looks the same in every theme. Loom's extractor
+    // writes the first of these for every system.
+    let dark_and_keywords = format!(
+        ":root {{ --color-transparent: transparent; --color-current: currentColor; }} {dark_only}"
+    );
+    // A value the Colors table cannot draw is still a light value.
+    let bare_channels =
+        ":root { --action: 120 100% 50%; } .dark { --action: 0 100% 50%; --color-bg: #111; --color-text: #eee; --color-primary: #69c; }";
+    // Naming the dark theme to exclude it declares the light one.
+    let not_dark = both.replacen(":root", ":root:not([data-theme=dark])", 1);
+    // One value can hold both themes, without a dark rule for tokens.
+    let one_value = LIGHT.replace("#fff", "light-dark(#fff, #111)");
+    let picker = "role=\"radiogroup\" aria-label=\"Preview theme\"";
+    for (css, recipes, choices, label) in [
+        (both.as_str(), true, 2, None),
+        (both.as_str(), false, 2, None),
+        (LIGHT, true, 0, Some("Light only")),
+        (LIGHT, false, 2, Some("Loom preview")),
+        (dark_only.as_str(), true, 0, Some("Dark only")),
+        (dark_only.as_str(), false, 0, Some("Dark only")),
+        (dark_and_shared.as_str(), true, 0, Some("Dark only")),
+        (dark_and_shared.as_str(), false, 0, Some("Dark only")),
+        (dark_and_keywords.as_str(), true, 0, Some("Dark only")),
+        (dark_and_keywords.as_str(), false, 0, Some("Dark only")),
+        (bare_channels, true, 2, None),
+        (not_dark.as_str(), true, 2, None),
+        (one_value.as_str(), true, 2, None),
+        (one_value.as_str(), false, 2, None),
+    ] {
+        let html = recipe_guide(css, recipes);
+        let section = components_section(&html);
+        let case = format!("{css} recipes={recipes}");
+        assert_eq!(section.contains(picker), choices > 0, "{case}");
+        assert_eq!(
+            section.matches("name=\"sg-preview-theme\"").count(),
+            choices
+        );
+        let overview = match (choices, label) {
+            (0, Some(label)) => label,
+            (_, Some(_)) => "Light only",
+            _ => "Light and dark",
+        };
+        assert!(html.contains(&format!("<dd>{overview}</dd>")), "{case}");
+        assert_eq!(
+            html.contains("No dark theme"),
+            overview == "Light only",
+            "{case}"
+        );
+        for text in ["Light only", "Dark only", "Loom preview"] {
+            assert_eq!(
+                section.contains(text),
+                label == Some(text),
+                "{case}: {text}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_tokens_only_system_is_shown_as_examples_not_components() {
+    let html = recipe_guide(LIGHT, false);
+    let section = components_section(&html);
+    assert!(section.contains("Illustrative examples"));
+    assert!(section.contains("no component recipes"));
+    assert!(!section.contains("sg-comp\"") && !section.contains("loom component"));
+}
+
+/// The system's token rules as they are repeated for the example boxes.
+fn preview_rules(html: &str) -> &str {
+    let (_, rest) = html.split_once("@layer sg-reset {\n").expect("reset");
+    rest.split_once("/* ---- loom style-guide chrome")
+        .expect("chrome")
+        .0
+}
+
+#[test]
+fn every_way_to_declare_a_dark_theme_reaches_the_previews() {
+    for (dark, rule) in [
+        (
+            "[data-theme=\"dark\"] { DARK }",
+            "[data-theme=\"dark\"] {",
+        ),
+        (
+            ":root[data-theme=dark] { DARK }",
+            ".sg-box[data-theme=dark] {",
+        ),
+        (
+            "HTML.dark, .other { DARK }",
+            "div:where(.sg-box).dark, .other {",
+        ),
+        ("body.dark { DARK }", ":is(.sg-box, #sg-body).dark {"),
+        (
+            "@media (prefers-color-scheme: dark) { body { DARK } }",
+            ":is(.sg-box, #sg-body):where([data-theme=\"dark\"]) {",
+        ),
+        (
+            ".x, html.dark > body { DARK }",
+            ".x, :is(.sg-box, #sg-body):is(div:where(.sg-box).dark) {",
+        ),
+        (
+            ":root:is(.dark, [data-theme=\"dark\"]) { DARK }",
+            ".sg-box:is(.dark, [data-theme=\"dark\"]) {",
+        ),
+        (
+            "@media (prefers-color-scheme: dark) { :root { DARK } }",
+            "@media (min-width: 0) {\n.sg-box:where([data-theme=\"dark\"]) {",
+        ),
+        (
+            "@media (prefers-color-scheme:dark) and (min-width: 1px) { :root:not(.light) { DARK } }",
+            "@media (min-width: 0) and (min-width: 1px) {\n.sg-box:where([data-theme=\"dark\"]):not(.light) {",
+        ),
+        (
+            "@layer base { @supports (color: red) { .dark { DARK } } }",
+            "@layer base {\n@supports (color: red) {\n.dark {",
+        ),
+    ] {
+        let css = format!("{LIGHT} {}", dark.replace("DARK", DARK));
+        let html = recipe_guide(&css, true);
+        let rules = preview_rules(&html);
+        assert!(
+            rules.contains(&format!("{rule}\n  --color-bg: #111;")),
+            "{dark}\n{rules}"
+        );
+        assert!(rules.contains(".sg-box {\n  --color-bg: #fff;"), "{dark}");
+    }
+    assert!(!recipe_guide(LIGHT, true).contains("@layer sg-reset {"));
+}
+
+#[test]
+fn previews_leave_precedence_to_the_browser() {
+    let css = format!(
+        "{LIGHT} .dark {{ --color-bg: #111; }} @media (min-width: 800px) {{ :root {{ --color-bg: #222; }} }} \
+         @supports (display: invented) {{ .dark {{ --color-bg: #333; }} }} :root:not(.dark) {{ --color-bg: #444; }}"
+    );
+    let html = recipe_guide(&css, true);
+    let (_, rules) = preview_rules(&html).split_once("@scope").unwrap();
+    let mut rest = rules;
+    for rule in [
+        ".sg-box {\n  --color-bg: #fff;",
+        "\n.dark {\n  --color-bg: #111;",
+        "@media (min-width: 800px) {\n.sg-box {\n  --color-bg: #222;",
+        "@supports (display: invented) {\n.dark {\n  --color-bg: #333;",
+        ".sg-box:not(.dark) {\n  --color-bg: #444;",
+    ] {
+        rest = rest.split_once(rule).expect(rule).1;
+    }
+    // A recipe's own `:root` comes later with the same weight, as in an app.
+    let recipes = html.rfind("@scope (.sg-frame) {").unwrap();
+    assert!(recipes > html.find("/* ---- loom style-guide chrome").unwrap());
+}
+
+#[test]
+fn the_page_theme_does_not_reach_the_previews() {
+    let css = format!(
+        "{LIGHT} :root[data-theme=light] {{ --day: #123; }} .dark {{ --night: #eee; }} \
+         @media (prefers-color-scheme: dark) {{ :root {{ --os: #111; }} .card {{ --card: #222; }} }}"
+    );
+    let html = recipe_guide(&css, true);
+    let (reset, rules) = preview_rules(&html).split_once("}\n}\n}\n").unwrap();
+    for name in ["--day", "--night", "--os"] {
+        assert!(reset.contains(&format!("{name}: initial;")), "{name}");
+    }
+    assert!(!reset.contains("--color-bg"));
+    // A rule for one part of the page follows the reader's OS, not the picker.
+    assert!(!rules.contains("--card"));
+}
+
+#[test]
+fn a_named_dark_theme_wins_over_the_one_for_the_os() {
+    let named = "[data-theme=\"dark\"] { --color-bg: #222; }";
+    let os = "@media (prefers-color-scheme: dark) { :root { --color-bg: #111; } }";
+    for css in [
+        format!("{LIGHT} {named} {os}"),
+        format!("{LIGHT} {os} {named}"),
+    ] {
+        let html = recipe_guide(&css, true);
+        let rules = preview_rules(&html);
+        assert!(rules.rfind("#222") > rules.rfind("#111"), "{css}");
+    }
+}
+
+#[test]
+fn a_dark_only_system_is_previewed_dark_with_its_own_tokens() {
+    let css = format!(":root {{ --space-4: 16px; }} .dark {{ {DARK} --color-primary: #69c; }}");
+    // Dark from the start, so printing and disabled JavaScript show it too.
+    let recipes = recipe_guide(&css, true);
+    assert_eq!(
+        recipes
+            .matches("class=\"sg-specimen sg-box dark\" data-theme=\"dark\"")
+            .count(),
+        2
+    );
+    let examples = recipe_guide(&css, false);
+    assert!(examples.contains("class=\"sg-preview sg-box dark\" data-theme=\"dark\""));
+    assert!(components_section(&examples).contains("Dark only"));
+    assert!(examples.contains("--pv-primary: var(--color-primary);"));
+    assert!(examples.contains("--pv-surface: var(--color-bg);"));
+    assert!(examples.contains("--pv-gap: var(--space-4);"));
+}
+
+#[test]
+fn preview_theme_belongs_to_the_examples_not_the_page() {
+    let html = recipe_guide(&format!("{LIGHT} .dark {{ {DARK} }}"), true);
+    assert!(html.contains("<html lang=\"en\" data-theme=\"light\">"));
+    let section = components_section(&html);
+    assert_eq!(
+        section
+            .matches("class=\"sg-specimen sg-box\" data-theme=\"light\"")
+            .count(),
+        2
+    );
+    // `.dark .demo-button` can only match below the scope root.
+    assert!(html.contains("@scope (.sg-frame)"));
+    assert_eq!(
+        section
+            .matches("<div class=\"sg-frame\"><div class=\"sg-specimen sg-box\"")
+            .count(),
+        2
+    );
+    // Its own form keeps a specimen's radio buttons out of the picker's group.
+    let (_, picker) = section.split_once("<form class=\"sg-themes\"").unwrap();
+    let (picker, _) = picker.split_once("</form>").unwrap();
+    assert_eq!(picker.matches("name=\"sg-preview-theme\"").count(), 2);
+}
+
 #[test]
 fn recipe_root_aliases_are_scoped_and_still_checked() {
     let css = penny_css();
@@ -409,7 +751,7 @@ fn recipe_root_aliases_are_scoped_and_still_checked() {
         font_weights: &[],
         components: Some(&set),
     });
-    assert!(html.contains(":scope { --action: var(--color-primary); }"));
+    assert!(html.contains(".sg-box { --action: var(--color-primary); }"));
     assert_strict_clean("recipe aliases", &check_artifact_strict(&html, css));
     let broken = html.replace("--action: var(--color-primary)", "--action: #123abc");
     assert!(check_artifact_strict(&broken, css)
