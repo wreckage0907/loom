@@ -204,9 +204,6 @@ pub(super) fn recipes_css(set: &ComponentSet) -> String {
     css
 }
 
-/// The lowest layer, declared before the system's own.
-pub(super) const RESET_LAYER: &str = "@layer sg-reset;";
-
 /// Token rules inside one at-rule, or at the top of the sheet.
 #[derive(Default)]
 struct Group {
@@ -261,7 +258,8 @@ impl Group {
 /// The system's token rules again, with an example box in place of the page.
 /// The browser then applies the preview theme with the same conditions, order
 /// and precedence as in an app. Names that depend on a theme are cleared
-/// first, so the page's own theme does not reach the box.
+/// first, so the page's own theme does not reach the box. The guide declares
+/// `sg-reset` before the system's CSS, which makes it the lowest layer.
 pub(super) fn preview_tokens_css(tokens_css: &str) -> String {
     let mut themed = BTreeSet::new();
     let mut os_dark = false;

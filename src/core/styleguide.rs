@@ -990,7 +990,6 @@ html { -webkit-text-size-adjust: 100%; }
 body { margin: 0; background: var(--sg-canvas); color: var(--sg-ink);
   font-family: var(--sg-font-body-fallback); font-size: 15px; line-height: 1.55; }
 .sg-shell { display: grid; grid-template-columns: 256px minmax(0, 1fr);
-  background: var(--sg-canvas); color: var(--sg-ink);
   grid-template-rows: auto minmax(0, 1fr); height: 100vh; height: 100dvh; }
 .sg-shell :focus-visible { outline: 2px solid var(--sg-accent-hover); outline-offset: 2px; }
 .sg-header, .sg-nav { background: var(--sg-surface); }
@@ -1333,7 +1332,7 @@ form.sg-themes { display: none; }
   .sg-comp-details::details-content { content-visibility: visible; }
   .sg-section > * { margin: 12px 0; }
   .sg-colors tr, .sg-rule, .sg-type-row { break-inside: avoid; }
-  .sg-shell { print-color-adjust: exact; }
+  .sg-shell { print-color-adjust: exact; background: var(--sg-canvas); }
 }
 "##;
 
@@ -1600,7 +1599,6 @@ pub fn render_style_guide(input: &StyleGuideInput<'_>) -> String {
     let recipe_css = recipes.map(previews::recipes_css).unwrap_or_default();
     let theme_picker = previews::render_theme_picker(input.token_doc, recipes.is_some());
     let preview_tokens = previews::preview_tokens_css(input.tokens_css);
-    let reset_layer = previews::RESET_LAYER;
     let mut rules = render_rules_section(input.do_rules, input.dont_rules);
     let _ = write!(
         rules,
@@ -1693,7 +1691,7 @@ pub fn render_style_guide(input: &StyleGuideInput<'_>) -> String {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{name} — loom style guide</title>
 <style>
-{manifest}{reset_layer}
+{manifest}@layer sg-reset;
 {tokens_css}
 {preview_tokens}{STYLEGUIDE_CHROME_CSS}
 {preview_css}
