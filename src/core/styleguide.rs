@@ -21,6 +21,7 @@ use crate::core::normalize::{extract_colors, extract_lengths, PX_PER_EM};
 use crate::core::tokens::{CssToken, TokenDocument};
 
 mod palette;
+mod previews;
 
 /// A Do/Don't rule as it should appear in the browser.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -865,139 +866,6 @@ fn render_component_vars(doc: &TokenDocument) -> String {
     css
 }
 
-fn render_components_section() -> String {
-    r#"<span class="sg-section-note">rendered strictly from the system's resolved CSS variables</span>
-<div class="sg-preview">
-  <div class="pv-row">
-    <button class="pv-btn pv-btn-primary" type="button">Primary action</button>
-    <button class="pv-btn pv-btn-secondary" type="button">Secondary</button>
-    <button class="pv-btn pv-btn-ghost" type="button">Ghost</button>
-  </div>
-  <div class="pv-row">
-    <span class="pv-badge pv-badge-success">+ 2.4%</span>
-    <span class="pv-badge pv-badge-danger">− 1.1%</span>
-    <span class="pv-badge pv-badge-warning">Pending</span>
-  </div>
-  <label class="pv-label">Label / email
-    <input class="pv-input" type="email" placeholder="you@example.com" value="">
-  </label>
-  <div class="pv-card">
-    <div class="pv-card-label">Total balance</div>
-    <div class="pv-card-value">$12,480.55</div>
-    <div class="pv-card-meta">+ $320.10 this month</div>
-  </div>
-</div>"#
-        .to_string()
-}
-
-/// The system's own component recipes: index, then one card per recipe with
-/// its rule, facts, frozen specimen and notes. Specimen HTML is the system's
-/// own file, inserted as-is (it is the thing being shown).
-fn render_recipes_section(set: &ComponentSet) -> String {
-    let mut html = String::new();
-    let source = set
-        .manifest
-        .source
-        .as_ref()
-        .map(|s| {
-            let mut parts = Vec::new();
-            if let Some(p) = &s.package {
-                parts.push(p.clone());
-            }
-            if let Some(r) = &s.git_ref {
-                parts.push(format!("@ {r}"));
-            }
-            parts.join(" ")
-        })
-        .filter(|s| !s.is_empty())
-        .map(|s| format!(" · from {}", esc(&s)))
-        .unwrap_or_default();
-    let _ = write!(
-        html,
-        "<span class=\"sg-section-note\">{} recipes{source} · reuse, don't rebuild</span>\n<nav class=\"sg-comp-index\" aria-label=\"Recipes\">",
-        set.components.len()
-    );
-    for component in &set.components {
-        let name = esc(&component.spec.name);
-        let _ = write!(
-            html,
-            "<a href=\"#component-{name}\">{}</a>",
-            esc(&component.spec.title)
-        );
-    }
-    html.push_str("</nav>\n");
-
-    for component in &set.components {
-        let spec = &component.spec;
-        let name = esc(&spec.name);
-        let _ = write!(
-            html,
-            "<article class=\"sg-comp\" id=\"component-{name}\" tabindex=\"-1\"><div class=\"sg-comp-head\"><h3 class=\"sg-comp-title\">{}</h3>",
-            esc(&spec.title)
-        );
-        if let Some(root) = &spec.root {
-            let _ = write!(html, "<code class=\"sg-comp-root\">.{}</code>", esc(root));
-        }
-        let _ = write!(
-            html,
-            "</div><p class=\"sg-comp-summary\">{}</p>",
-            esc(&spec.summary)
-        );
-
-        let mut facts = String::new();
-        let mut fact = |label: &str, value: &str| {
-            if !value.is_empty() {
-                let _ = write!(facts, "<dt>{label}</dt><dd>{}</dd>", esc(value));
-            }
-        };
-        fact("variants", &spec.variants.join(", "));
-        fact("sizes", &spec.sizes.join(", "));
-        fact("states", &spec.states.join(", "));
-        fact("app code", spec.code.as_deref().unwrap_or(""));
-        fact("import", spec.import.as_deref().unwrap_or(""));
-        fact("source", spec.source.as_deref().unwrap_or(""));
-        fact("recipe", &format!("loom component {}", spec.name));
-        let _ = write!(html, "<dl class=\"sg-comp-facts\">{facts}</dl>");
-
-        let _ = write!(
-            html,
-            "<div class=\"sg-specimen\">\n{}\n</div>",
-            component.html.trim()
-        );
-        if !spec.notes.is_empty() {
-            html.push_str("<ul class=\"sg-comp-notes\">");
-            for note in &spec.notes {
-                let _ = write!(html, "<li>{}</li>", esc(note));
-            }
-            html.push_str("</ul>");
-        }
-        html.push_str("</article>\n");
-    }
-    html
-}
-
-/// Recipe CSS plus the optional specimen canvas (a token, never a literal).
-fn recipes_css(set: &ComponentSet) -> String {
-    // The document root is outside @scope. Put recipe aliases on each specimen instead.
-    let mut bundle = set.bundle_css();
-    for span in lex_css(&bundle).root_selectors.iter().rev() {
-        bundle.replace_range(span.start..span.end, ":scope");
-    }
-    let mut css = format!(
-        "@scope (.sg-specimen) {{\n{}\n}}\n",
-        sanitize_style_payload(&bundle)
-    );
-    if let Some(canvas) = set
-        .manifest
-        .canvas
-        .as_deref()
-        .filter(|c| is_safe_var_name(c))
-    {
-        let _ = writeln!(css, ".sg-specimen {{ background: var({canvas}); }}");
-    }
-    css
-}
-
 fn render_rule_card(title: &str, modifier: &str, rules: &[RuleDisplay], empty: &str) -> String {
     let mut html = String::new();
     let _ = write!(
@@ -1036,8 +904,10 @@ fn render_rules_section(do_rules: &[RuleDisplay], dont_rules: &[RuleDisplay]) ->
 }
 
 const STYLEGUIDE_CHROME_CSS: &str = r##"
-/* ---- loom style-guide chrome (review surface, not the system) ---- */
-:root {
+/* ---- loom style-guide chrome (review surface, not the system) ----
+   data-viewer is the reader's theme; data-theme is the system's. */
+:root, .sg-specimen, .sg-preview {
+  color-scheme: light;
   --sg-canvas: #fcfcfb;
   --sg-surface: #ffffff;
   --sg-surface-alt: #efefed;
@@ -1063,7 +933,7 @@ const STYLEGUIDE_CHROME_CSS: &str = r##"
   --sg-pad: 12px;
   --sg-pad-lg: 16px;
 }
-:root[data-theme="dark"] {
+:root[data-viewer="dark"], [data-theme="dark"] .sg-specimen, [data-theme="dark"] .sg-preview {
   color-scheme: dark;
   --sg-canvas: #151515;
   --sg-surface: #1b1b1b;
@@ -1086,6 +956,7 @@ html { -webkit-text-size-adjust: 100%; }
 body { margin: 0; background: var(--sg-canvas); color: var(--sg-ink);
   font-family: var(--sg-font-body-fallback); font-size: 15px; line-height: 1.55; }
 .sg-shell { display: grid; grid-template-columns: 256px minmax(0, 1fr);
+  background: var(--sg-canvas); color: var(--sg-ink);
   grid-template-rows: auto minmax(0, 1fr); height: 100vh; height: 100dvh; }
 .sg-shell :focus-visible { outline: 2px solid var(--sg-accent-hover); outline-offset: 2px; }
 .sg-header, .sg-nav { background: var(--sg-surface); }
@@ -1155,6 +1026,16 @@ body { margin: 0; background: var(--sg-canvas); color: var(--sg-ink);
   max-width: 1040px; margin: auto; padding: 36px 0 56px; }
 .sg-section-title { font: 500 36px/1.2 Georgia, serif; letter-spacing: -0.02em;
   margin: 0; width: fit-content; }
+.sg-section-head { display: flex; flex-wrap: wrap; align-items: center;
+  justify-content: space-between; gap: 12px 24px; }
+.sg-themes { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px;
+  margin: 0; font-size: 14px; color: var(--sg-ink-2); }
+.sg-themes[role] { display: none; }
+.sg-ready .sg-themes { display: flex; }
+.sg-themes > span, .sg-themes small { color: var(--sg-ink-3); font-size: 13px; }
+.sg-themes label { display: inline-flex; align-items: center; gap: 6px;
+  padding: 6px 0; cursor: pointer; }
+.sg-themes input { width: 16px; height: 16px; margin: 0; accent-color: var(--sg-accent-hover); }
 .sg-section-note { font-size: 14px; color: var(--sg-ink-3);
   margin-top: -12px; padding-bottom: 16px; border-bottom: 1px solid var(--sg-border); }
 .sg-group { display: flex; flex-direction: column; gap: 10px; }
@@ -1295,19 +1176,30 @@ body { margin: 0; background: var(--sg-canvas); color: var(--sg-ink);
   color: var(--sg-ink-2); text-decoration: none; border: 1px solid var(--sg-border);
   border-radius: 999px; padding: 3px 10px; }
 .sg-comp-index a:hover { color: var(--sg-accent-ink); border-color: var(--sg-accent); }
-.sg-comp { display: flex; flex-direction: column; gap: 12px; padding-top: 20px;
-  border-top: 1px solid var(--sg-border); scroll-margin-top: 16px; }
-.sg-comp-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 10px; }
+.sg-comp-cols, .sg-comp { display: grid; gap: 12px 24px;
+  grid-template-columns: 176px minmax(0, 1fr); }
+.sg-comp-cols { padding: 8px 12px; border-radius: 8px; background: var(--sg-surface-alt);
+  color: var(--sg-ink-2); font-size: 13px; font-weight: 600; }
+.sg-comp { padding: 0 12px 24px; border-bottom: 1px solid var(--sg-border);
+  scroll-margin-top: 16px; }
+.sg-comp-head { grid-row: 1 / span 2; display: flex; flex-direction: column;
+  align-items: start; gap: 4px; }
 .sg-comp-title { font-size: 18px; font-weight: 700; margin: 0; color: var(--sg-ink); }
 .sg-comp-root { font-family: var(--sg-font-mono); font-size: 12px; color: var(--sg-ink-2); }
+.sg-comp-details { grid-column: -2; }
+.sg-comp-details > summary { width: fit-content; padding: 4px 0; cursor: pointer;
+  font-size: 14px; color: var(--sg-ink-2); }
+.sg-comp-details > summary:hover { color: var(--sg-accent-ink); }
+.sg-comp-details > :not(summary) { margin-top: 12px; }
 .sg-comp-summary { margin: 0; color: var(--sg-ink-2); font-size: 14px; max-width: 760px; }
 .sg-comp-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr);
-  gap: 4px 12px; font-size: 12px; margin: 0; }
+  align-items: baseline; gap: 4px 12px; font-size: 12px; margin: 0; }
 .sg-comp-facts dt { color: var(--sg-ink-3); font-family: var(--sg-font-mono); }
-.sg-comp-facts dd { margin: 0; font-family: var(--sg-font-mono); color: var(--sg-ink-2);
-  overflow-wrap: anywhere; }
+.sg-comp-facts dd { margin: 0; font-family: var(--sg-font-mono); color: var(--sg-ink-2); }
+.sg-comp-facts .sg-copy { padding: 0; font-size: 12px; white-space: pre-wrap; }
 .sg-specimen { background: var(--sg-surface); border: 1px solid var(--sg-border);
-  border-radius: 16px; padding: 24px; overflow-x: auto; }
+  border-radius: 16px; padding: 24px; overflow-x: auto; contain: layout; }
+.sg-specimen, .sg-preview { color: var(--sg-ink); overflow-wrap: normal; }
 .sg-comp-notes { margin: 0; padding-left: 18px; font-size: 13px; color: var(--sg-ink-2);
   display: flex; flex-direction: column; gap: 4px; }
 .loom-specimen-row { display: flex; flex-wrap: wrap; align-items: center; gap: 12px;
@@ -1380,6 +1272,9 @@ body { margin: 0; background: var(--sg-canvas); color: var(--sg-ink);
   .sg-section { gap: 20px; padding-top: 24px; }
   .sg-section-title { font-size: 30px; }
   .sg-preview, .sg-specimen { padding: 16px; }
+  .sg-comp-cols { display: none; }
+  .sg-comp { grid-template-columns: minmax(0, 1fr); padding: 0 0 20px; }
+  .sg-comp-head { grid-row: auto; flex-flow: row wrap; align-items: baseline; gap: 4px 10px; }
   .pv-input { min-width: 0; }
   .sg-type-row, .sg-weight-row { grid-template-columns: minmax(0, 1fr); gap: 6px; }
   .sg-rules { grid-template-columns: minmax(0, 1fr); }
@@ -1400,15 +1295,16 @@ body { margin: 0; background: var(--sg-canvas); color: var(--sg-ink);
 }
 @media print {
   .sg-shell, .sg-main, .sg-section, .sg-group, .sg-comp { display: block; height: auto; overflow: visible; }
-  .sg-nav, .sg-ready .sg-toggle, .sg-toast { display: none; }
+  .sg-nav, .sg-ready .sg-toggle, .sg-ready .sg-themes[role], .sg-toast { display: none; }
+  .sg-comp-details::details-content { content-visibility: visible; }
   .sg-section > * { margin: 12px 0; }
   .sg-colors tr, .sg-rule, .sg-type-row { break-inside: avoid; }
-  .sg-shell { print-color-adjust: exact; background: var(--sg-canvas); }
+  .sg-shell { print-color-adjust: exact; }
 }
 "##;
 
 /// Dark-mode fallback for light-only systems. Uses the dark chrome palette so
-/// the component preview stays legible; the header says this is a preview.
+/// the token examples stay legible; the theme control says this is a preview.
 const STYLEGUIDE_LIGHT_ONLY_DARK_CSS: &str = r#"
 /* light-only system: dark mode is a loom preview, not a system theme */
 [data-theme="dark"] .sg-preview {
@@ -1430,17 +1326,22 @@ const GUIDE_SCRIPT: &str = r#"
   var root = document.documentElement;
   const main = document.querySelector('.sg-main');
   const sections = Array.from(main.children);
-  // Specimen HTML can contain its own IDs, including "rules" or another recipe's ID.
-  const recipes = Array.from(main.querySelectorAll(':scope > #components > .sg-comp'));
   const nav = document.querySelector('.sg-nav');
   const links = nav.querySelectorAll('.sg-links a');
   const results = nav.querySelector('.sg-results');
-  const colors = Array.from(main.querySelectorAll(':scope > #palette .sg-colors tbody tr'), row => ({
-    row,
-    hash: '#' + encodeURIComponent(row.id),
-    name: row.querySelector('th button').dataset.copy,
-    group: row.closest('table').caption.textContent
-  }));
+  // Specimen HTML can contain its own IDs, including "rules" or another recipe's ID.
+  const recipes = Array.from(main.querySelectorAll(':scope > #components > .sg-comp'), node => {
+    const name = node.querySelector('h3').textContent;
+    return {node, name, kind: 'Components', tag: 'span', block: 'start',
+      text: name + ' ' + node.id.slice('component-'.length)};
+  });
+  const colors = Array.from(main.querySelectorAll(':scope > #palette .sg-colors tbody tr'), node => {
+    const name = node.querySelector('th button').dataset.copy;
+    return {node, name, kind: 'Colors · ' + node.closest('table').caption.textContent,
+      tag: 'code', block: 'center', text: name};
+  });
+  const destinations = recipes.concat(colors);
+  for (const item of destinations) item.hash = '#' + encodeURIComponent(item.node.id);
   const picker = nav.querySelector('#sg-picker');
   const search = nav.querySelector('input');
   const empty = nav.querySelector('[role=status]');
@@ -1454,20 +1355,20 @@ const GUIDE_SCRIPT: &str = r#"
     }
     results.replaceChildren();
     if (query) {
-      for (const color of colors) {
-        if (!color.name.toLowerCase().includes(query)) continue;
+      for (const item of destinations) {
+        if (!item.text.toLowerCase().includes(query)) continue;
         const link = document.createElement('a');
-        link.href = color.hash;
-        const label = document.createElement('small');
-        label.textContent = 'Colors · ' + color.group;
-        const name = document.createElement('code');
-        name.textContent = color.name;
-        link.append(label, name);
+        link.href = item.hash;
+        const kind = document.createElement('small');
+        kind.textContent = item.kind;
+        const name = document.createElement(item.tag);
+        name.textContent = item.name;
+        link.append(kind, name);
         results.append(link);
         matches++;
       }
     }
-    empty.textContent = matches ? '' : 'No matching sections or colors. Clear search with Escape.';
+    empty.textContent = matches ? '' : 'No matching sections, components or colors. Clear search with Escape.';
   }
   function clearSearch() {
     search.value = '';
@@ -1491,12 +1392,25 @@ const GUIDE_SCRIPT: &str = r#"
     }
   });
 
+  const components = sections.find(section => section.id === 'components');
+  const themes = components.querySelector(':scope > .sg-section-head > .sg-themes');
+  let viewer = 'light';
+  // The guide's own colors follow the viewer. The system's theme does too,
+  // except in Components, where the previews have their own control.
+  function applyThemes() {
+    const picked = themes.querySelector('input:checked');
+    const preview = picked ? picked.value : themes.dataset.only;
+    const theme = components.classList.contains('sg-active') ? preview : viewer;
+    root.setAttribute('data-viewer', viewer);
+    root.setAttribute('data-theme', theme);
+    root.classList.toggle('dark', theme === 'dark');
+  }
+  themes.addEventListener('change', applyThemes);
+
   function navigate(moveFocus) {
     const id = location.hash.slice(1);
-    const recipe = recipes.find(article => article.id === id);
-    const color = colors.find(item => item.hash === location.hash);
-    const target = color ? color.row : recipe;
-    const active = target ? target.closest('.sg-section') : sections.find(section => section.id === id) || sections[0];
+    const target = destinations.find(item => item.hash === location.hash);
+    const active = target ? target.node.closest('.sg-section') : sections.find(section => section.id === id) || sections[0];
     for (const section of sections) section.classList.toggle('sg-active', section === active);
     for (const link of links) {
       if (link.hash === '#' + active.id) {
@@ -1506,12 +1420,13 @@ const GUIDE_SCRIPT: &str = r#"
         link.removeAttribute('aria-current');
       }
     }
+    applyThemes();
     clearSearch();
     picker.setAttribute('aria-expanded', 'false');
     root.classList.add('sg-ready');
-    if (moveFocus) (target || active.firstElementChild).focus({preventScroll: true});
-    if (color) color.row.scrollIntoView({block: 'center'});
-    else if (recipe) recipe.scrollIntoView();
+    const focus = target ? target.node : active.querySelector('.sg-section-title');
+    if (moveFocus) focus.focus({preventScroll: true});
+    if (target) target.node.scrollIntoView({block: target.block});
     else main.scrollTop = 0;
   }
   window.addEventListener('hashchange', () => navigate(true));
@@ -1526,8 +1441,8 @@ const GUIDE_SCRIPT: &str = r#"
   var toast = document.getElementById('sg-toast');
   var timer = null;
   function remember(theme) {
-    root.setAttribute('data-theme', theme);
-    root.classList.toggle('dark', theme === 'dark');
+    viewer = theme;
+    applyThemes();
     button.setAttribute('aria-pressed', theme === 'dark' ? 'true' : 'false');
     button.textContent = theme === 'dark' ? '☀ Light' : '☾ Dark';
   }
@@ -1563,16 +1478,19 @@ const GUIDE_SCRIPT: &str = r#"
     }
   }
   button.addEventListener('click', function () {
-    remember(root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark');
+    remember(viewer === 'dark' ? 'light' : 'dark');
   });
   document.addEventListener('click', function (event) {
     var target = event.target;
     if (!target || !target.closest) { return; }
+    // A specimen is a picture of a component. Its links lead nowhere useful.
+    if (target.closest('.sg-specimen a')) { event.preventDefault(); }
     var el = target.closest('[data-copy]');
     if (!el) { return; }
     event.preventDefault();
     copy(el.getAttribute('data-copy'));
   });
+  main.addEventListener('submit', function (event) { event.preventDefault(); });
 })();
 "#;
 
@@ -1606,9 +1524,13 @@ fn overview(input: &StyleGuideInput<'_>) -> String {
     let mut tokens = format!("{} light", input.token_doc.light.len());
     let themes = if input.token_doc.has_dark() {
         let _ = write!(tokens, " · {} dark", input.token_doc.dark.len());
-        "Light and dark"
+        if input.token_doc.light.is_empty() {
+            "Dark only"
+        } else {
+            "Light and dark"
+        }
     } else {
-        "Light only · dark preview"
+        "Light only"
     };
     let mut html = format!(
         r##"<div class="sg-source">
@@ -1645,8 +1567,13 @@ pub fn render_style_guide(input: &StyleGuideInput<'_>) -> String {
     let legend = legend_values_html(&chrome_colors, &chrome_lengths, "sg-legend");
 
     let recipes = input.components.filter(|set| !set.components.is_empty());
-    let components = recipes.map_or_else(render_components_section, render_recipes_section);
-    let recipe_css = recipes.map(recipes_css).unwrap_or_default();
+    let components = recipes.map_or_else(
+        || previews::render_examples(input.token_doc),
+        |set| previews::render_recipes(set, input.slug),
+    );
+    let recipe_css = recipes.map(previews::recipes_css).unwrap_or_default();
+    let theme_picker = previews::render_theme_picker(input.token_doc, recipes.is_some());
+    let os_theme_css = previews::os_theme_css(input.token_doc, input.tokens_css);
     let mut rules = render_rules_section(input.do_rules, input.dont_rules);
     let _ = write!(
         rules,
@@ -1707,13 +1634,18 @@ pub fn render_style_guide(input: &StyleGuideInput<'_>) -> String {
             continue;
         }
         let label = esc(title);
+        let control = if id == "components" {
+            theme_picker.as_str()
+        } else {
+            ""
+        };
         let _ = writeln!(
             links,
             r##"<a href="#{id}"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="{icon}"/></svg>{label}</a>"##
         );
         let _ = writeln!(
             panels,
-            r#"<section class="sg-section" id="{id}" aria-labelledby="title-{id}"><h2 class="sg-section-title" id="title-{id}" tabindex="-1">{label}</h2>{body}</section>"#
+            r#"<section class="sg-section" id="{id}" aria-labelledby="title-{id}"><header class="sg-section-head"><h2 class="sg-section-title" id="title-{id}" tabindex="-1">{label}</h2>{control}</header>{body}</section>"#
         );
     }
 
@@ -1728,14 +1660,14 @@ pub fn render_style_guide(input: &StyleGuideInput<'_>) -> String {
 
     format!(
         r#"<!doctype html>
-<html lang="en" data-theme="light">
+<html lang="en" data-theme="light" data-viewer="light">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{name} — loom style guide</title>
 <style>
 {manifest}{tokens_css}
-{STYLEGUIDE_CHROME_CSS}
+{os_theme_css}{STYLEGUIDE_CHROME_CSS}
 {preview_css}
 {recipe_css}
 {light_only_css}</style>
@@ -1752,7 +1684,7 @@ pub fn render_style_guide(input: &StyleGuideInput<'_>) -> String {
 <div id="sg-menu">
 <label class="sg-search">
 <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
-<input type="search" aria-label="Search sections" placeholder="Sections or colors" aria-description="Search sections or color token names" autocomplete="off">
+<input type="search" aria-label="Search the guide" placeholder="Search the guide" aria-description="Search sections, components or color token names" autocomplete="off">
 </label>
 <div class="sg-links">{links}</div>
 <div class="sg-links sg-results"></div>
@@ -2154,7 +2086,7 @@ mod tests {
     fn renders_dark_tokens_and_light_only_preview() {
         let light_only = parse_tokens_css(PENNY_STYLE);
         let html = render_style_guide(&penny_input(&light_only, PENNY_STYLE, &[], &[], &[]));
-        assert!(html.contains("Light only · dark preview"));
+        assert!(html.contains("<dd>Light only</dd>"));
         assert!(html.contains(STYLEGUIDE_LIGHT_ONLY_DARK_CSS.trim()));
 
         let with_dark = format!(
@@ -2166,7 +2098,7 @@ mod tests {
         assert!(html.contains("Light and dark"));
         assert!(html.contains("#f5efe6"));
         assert!(html.contains("#16130e"));
-        assert!(!html.contains("Light only · dark preview"));
+        assert!(!html.contains("Light only"));
     }
 
     #[test]

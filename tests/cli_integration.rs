@@ -383,8 +383,8 @@ fn regenerate_replaces_cached_guide_with_offline_sections() {
     assert!(!html.contains("Old guide"));
     assert!(html.contains("Travel &amp; &lt;maps&gt;"));
     assert!(html.contains("Offline snapshot"));
-    assert!(html.contains("Light only · dark preview"));
-    assert!(html.contains("aria-label=\"Search sections\""));
+    assert!(html.contains("<dd>Light only</dd>"));
+    assert!(html.contains("aria-label=\"Search the guide\""));
     assert!(!html.contains("href=\"#elevation\""));
     assert!(!html.contains("id=\"elevation\""));
     let report = ws.success_json(&[
@@ -1040,6 +1040,30 @@ fn context_new_show_and_style_guide_use_the_recipes() {
         "recipe edit makes the guide stale"
     );
     assert_eq!(opened["check_pass"], Value::Bool(false));
+}
+
+#[test]
+fn guide_previews_have_their_own_theme_and_a_reusable_command() {
+    let ws = Workspace::new();
+    demo_with_button(&ws);
+    let tokens = ws.system_dir("demo").join("tokens.css");
+    let css = read(&tokens) + "\n[data-theme=\"dark\"] { --color-bg: #111827; }\n";
+    fs::write(&tokens, css).unwrap();
+    let opened = ws.success_json(&["open", "demo", "--no-open", "--regenerate", "--json"]);
+    assert_eq!(opened["check_pass"], Value::Bool(true));
+    let guide = read(ws.system_dir("demo").join("style-guide.html"));
+
+    // the guide's own colors and the system's tokens switch separately
+    assert!(guide.contains("<html lang=\"en\" data-theme=\"light\" data-viewer=\"light\">"));
+    assert!(guide.contains(":root[data-viewer=\"dark\"]"));
+    assert!(guide.contains("aria-label=\"Preview theme\""));
+
+    // the printed command works from any directory
+    let command = "loom component button --system demo";
+    assert!(guide.contains(&format!("data-copy=\"{command}\"")));
+    let args: Vec<&str> = command.split(' ').skip(1).collect();
+    let printed = ws.run(&args).assert().success();
+    assert!(String::from_utf8_lossy(&printed.get_output().stdout).contains(".demo-button"));
 }
 
 #[test]

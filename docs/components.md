@@ -24,6 +24,6 @@ components:
 
 - **Recipe CSS** uses only `var(--token)` values. Interactive states are written twice, as the pseudo-class and as a frozen `is-` class (`.fui-button:hover, .fui-button.is-hover`), so specimens can show every state at once.
 - **Specimen HTML** is a fragment with no `<style>` or `style=""`. It may group examples with `loom-specimen-row` / `loom-specimen-label`, which the style guide styles.
-- **Guide previews** scope the recipe bundle to the specimens. A standalone `:root` rule applies to each specimen so its custom properties stay available there. Artboards and `loom component --css` keep the original CSS.
-- **Where they show up:** `loom context` lists them (name, rule, root class, real import), with no file bodies. `loom component <name>` prints one recipe. `loom new` puts the bundle in every artboard. The style guide renders each specimen in place of the generic preview. `loom show` and `loom doctor` gate every recipe with `loom check`.
+- **Guide previews** scope the recipe bundle to the specimens. A standalone `:root` rule applies to each specimen so its custom properties stay available there. Artboards and `loom component --css` keep the original CSS. Links and forms inside a specimen do nothing in the guide.
+- **Where they show up:** `loom context` lists them (name, rule, root class, real import), with no file bodies. `loom component <name>` prints one recipe. `loom new` puts the bundle in every artboard. The style guide shows each specimen in full, with the rest of the recipe under **Guidance and code**, in place of its illustrative examples. `loom show` and `loom doctor` gate every recipe with `loom check`.
 - Components are optional: a system captured from a live site can stay tokens-only.

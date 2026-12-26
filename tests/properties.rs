@@ -12,6 +12,7 @@ use loom::config::CheckMode;
 use loom::core::artifact::{
     artifact_id, page_title, parse_artifact_id, render_doc, validate_sidecar, Kind, Sidecar,
 };
+use loom::core::components::{Component, ComponentManifest, ComponentSet, ComponentSpec};
 use loom::core::conformance::{check_artifact, check_artifact_strict, order_by_line, CheckOptions};
 use loom::core::css_lexer::{lex_css, lex_html};
 use loom::core::fuzzy::rank;
@@ -177,6 +178,54 @@ proptest! {
         prop_assert_eq!(row.contains("background-color: #abc"), !defined);
         let size_row = format!(r#"id="color--{role}-size""#);
         prop_assert!(!html.contains(&size_row));
+    }
+
+    #[test]
+    fn recipe_rows_keep_specimens_and_escape_the_manifest(
+        names in prop::collection::btree_set("[a-z][a-z0-9-]{0,8}", 1..5),
+        text in "[ -~]{0,30}",
+    ) {
+        let hostile = format!("{text}</details></article><b id=\"component-x\">");
+        let components: Vec<Component> = names
+            .iter()
+            .map(|name| Component {
+                spec: ComponentSpec {
+                    name: name.clone(),
+                    title: hostile.clone(),
+                    summary: hostile.clone(),
+                    source: Some(hostile.clone()),
+                    import: Some(hostile.clone()),
+                    code: Some(hostile.clone()),
+                    root: Some(hostile.clone()),
+                    variants: vec![hostile.clone()],
+                    sizes: vec![hostile.clone()],
+                    states: vec![hostile.clone()],
+                    notes: vec![hostile.clone()],
+                },
+                css: String::new(),
+                html: format!("<i class=\"specimen-{name}\">{name}</i>"),
+            })
+            .collect();
+        let set = ComponentSet {
+            manifest: ComponentManifest {
+                version: 1, prefix: None, canvas: None, source: None,
+                components: components.iter().map(|c| c.spec.clone()).collect(),
+            },
+            components,
+        };
+        let css = ":root { --ink: #123; }";
+        let html = render_style_guide(&StyleGuideInput {
+            slug: "demo", name: "Demo", description: None, provenance: "",
+            tokens_css: css, token_doc: &parse_tokens_css(css), check_pass: None,
+            do_rules: &[], dont_rules: &[], font_weights: &[], components: Some(&set),
+        });
+        prop_assert!(!html.contains("<b id="));
+        prop_assert_eq!(html.matches("</details>").count(), names.len());
+        prop_assert_eq!(html.matches("</article>").count(), names.len());
+        for name in &names {
+            prop_assert_eq!(html.matches(&format!(" id=\"component-{name}\"")).count(), 1);
+            prop_assert_eq!(html.matches(&format!("class=\"specimen-{name}\"")).count(), 1);
+        }
     }
 
     #[test]
