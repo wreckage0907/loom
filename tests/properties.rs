@@ -8,6 +8,8 @@
 // Test helpers fail loudly by design; the no-panic lints guard shipped code.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use std::collections::BTreeSet;
+
 use loom::config::CheckMode;
 use loom::core::artifact::{
     artifact_id, page_title, parse_artifact_id, render_doc, validate_sidecar, Kind, Sidecar,
@@ -21,6 +23,7 @@ use loom::core::normalize::{
     extract_colors, extract_lengths, format_px, normalize_px, parse_color_string, parse_hex, Rgba,
 };
 use loom::core::styleguide::{render_style_guide, StyleGuideInput};
+use loom::core::token_index::{compact, TokenIndex};
 use loom::core::tokens::{parse_tokens_css, rename_token_in_css};
 use loom::harvest::parse_eval_output;
 use proptest::prelude::*;
@@ -103,6 +106,23 @@ const FRAGMENTS: &[&str] = &[
 
 fn css_like() -> impl Strategy<Value = String> {
     prop::collection::vec(prop::sample::select(FRAGMENTS), 0..60).prop_map(|parts| parts.concat())
+}
+
+/// The names a brace pattern stands for, worked out as a shell does.
+fn expand(pattern: &str) -> Vec<String> {
+    let Some((before, rest)) = pattern.split_once('{') else {
+        return vec![pattern.to_owned()];
+    };
+    let (choices, after) = rest.split_once('}').expect("a closed brace");
+    let tails = expand(after);
+    choices
+        .split(',')
+        .flat_map(|choice| {
+            tails
+                .iter()
+                .map(move |tail| format!("{before}{choice}{tail}"))
+        })
+        .collect()
 }
 
 fn assert_span(input: &str, start: usize, end: usize) -> Result<(), TestCaseError> {
@@ -334,6 +354,73 @@ proptest! {
 
     /// The guide and the checker agree on which names are breakpoints, and the
     /// same length under a spacing name stays in Spacing.
+    #[test]
+    fn name_patterns_stand_for_exactly_the_names_given(
+        names in prop::collection::btree_set("--[ab12-]{1,7}|--(ink|bg)-(red|blue)-[1-4](-x)?", 0..40)
+    ) {
+        let given: Vec<&str> = names.iter().map(String::as_str).collect();
+        let mut stood_for: Vec<String> = compact(&given).iter().flat_map(|p| expand(p)).collect();
+        stood_for.sort();
+        prop_assert_eq!(stood_for, given);
+    }
+
+    #[test]
+    fn the_index_reaches_every_token_and_value(
+        rules in prop::collection::vec(
+            (
+                prop::sample::select(&[
+                    ":root", ":root, .x", ".dark", "[data-theme='light']", ".theme-ocean",
+                    "@media (prefers-color-scheme: dark) { :root", "@media (min-width: 9px) { :root",
+                ][..]),
+                prop::collection::vec(
+                    (
+                        "--(ink|bg|space|font|mint|odd)-[1-3]",
+                        prop::sample::select(&["#fff", "#000", "4px", "Inter", "var(--ink-1)", "var(--bg-9)"][..]),
+                    ),
+                    1..5,
+                ),
+            ),
+            0..8,
+        )
+    ) {
+        let mut css = String::new();
+        for (selector, tokens) in &rules {
+            css.push_str(selector);
+            css.push('{');
+            for (name, value) in tokens {
+                css.push_str(&format!("{name}: {value};"));
+            }
+            css.push('}');
+            if selector.starts_with('@') {
+                css.push('}');
+            }
+        }
+        let doc = parse_tokens_css(&css);
+        let declared: BTreeSet<&str> = doc.all_tokens().map(|t| t.name.as_str()).collect();
+        let index = TokenIndex::new(&css);
+        let groups = index.groups();
+        let ids: BTreeSet<&str> = groups.iter().map(|group| group.id.as_str()).collect();
+        prop_assert_eq!(ids.len(), groups.len(), "an id names one group");
+        let named: Vec<&str> = groups.iter().flat_map(|group| group.names.clone()).collect();
+        prop_assert_eq!(named.len(), declared.len(), "a token is in one group");
+        prop_assert_eq!(named.into_iter().collect::<BTreeSet<_>>(), declared);
+        for group in &groups {
+            let values = index.values(group);
+            let scoped = values.scoped.iter().flat_map(|scoped| &scoped.values);
+            let reached: BTreeSet<&str> = values
+                .light
+                .iter()
+                .chain(&values.dark)
+                .chain(scoped)
+                .map(|(name, _)| *name)
+                .collect();
+            prop_assert_eq!(reached, group.names.iter().copied().collect());
+            for (name, dark) in &values.dark {
+                prop_assert!(!values.light.contains(&(name, dark)), "{} is repeated", name);
+            }
+        }
+    }
+
     #[test]
     fn breakpoints_are_named_not_guessed_from_their_length(
         widths in prop::collection::btree_set(320u32..2000, 1..6),

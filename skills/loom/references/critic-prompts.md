@@ -86,8 +86,9 @@ HTML file, so its path is all a role needs.
 
 > You are the fixer in a structured design debate. Read the HTML artifact
 > at `<artifact>`, the verdict at `<verdict>`, the design system's
-> output of `loom context <slug> --json`, and — if it is not "none" — the source
-> app at `<source-repo>`. Apply the verdict's decision list exactly, in
+> index from `loom context <slug> --json` (run the commands it lists for token
+> values and recipes), and — if it is not "none" — the source app at
+> `<source-repo>`. Apply the verdict's decision list exactly, in
 > its priority order. Do not relitigate decisions, and do not make changes
 > the list doesn't ask for. Constraints: stay on the design system; keep
 > every preserved strength the decider ordered; keep the legend and gap

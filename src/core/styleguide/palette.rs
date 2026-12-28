@@ -91,7 +91,7 @@ fn paint<'a>(token: &'a CssToken, theme: &Tokens<'a>) -> Paint<'a> {
 }
 
 /// Whether the Colors section shows this token. A broken alias has no value.
-pub(super) fn is_color(name: &str, value: Option<&str>) -> bool {
+pub(in crate::core) fn is_color(name: &str, value: Option<&str>) -> bool {
     value.map_or_else(
         || names_color(name),
         |value| parse_color_string(value).is_some() || looks_like_color(name, value),
@@ -208,7 +208,7 @@ fn is_css_color_call(function: &str, args: &str) -> bool {
 
 // Prefer the source family (e.g. --acme-color-ocean-100 or --ocean-100).
 // Standalone roles without a scale get a small set of predictable groups.
-fn family(name: &str) -> String {
+pub(in crate::core) fn family(name: &str) -> String {
     let lower = name.trim_start_matches('-').to_ascii_lowercase();
     let suffix = static_regex!(r"(?:^|[-_])colou?rs?[-_]")
         .find(&lower)

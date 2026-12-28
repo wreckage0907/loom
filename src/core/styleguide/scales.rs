@@ -9,7 +9,7 @@ use crate::core::normalize::PX_PER_EM;
 use crate::core::tokens::{CssToken, TokenDocument};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Kind {
+pub(in crate::core) enum Kind {
     Family,
     Weight,
     Size,
@@ -399,7 +399,7 @@ fn kebab(name: &str) -> String {
 
 /// The scale a token belongs to. Its value is `None` when it is broken, which
 /// leaves the name to decide. Colors have a section of their own.
-pub(super) fn classify(raw_name: &str, value: Option<&str>) -> Option<Kind> {
+pub(in crate::core) fn classify(raw_name: &str, value: Option<&str>) -> Option<Kind> {
     let name = kebab(raw_name);
     // `elevation1` is the word `elevation`.
     let segments: Vec<&str> = name
@@ -496,19 +496,43 @@ pub(super) fn classify(raw_name: &str, value: Option<&str>) -> Option<Kind> {
     (is_breakpoint_name(raw_name) && (single || !role)).then_some(Kind::Breakpoint)
 }
 
-/// Every token that belongs to a scale, once, in the order the file has them.
-pub(super) fn entries<'a>(doc: &'a TokenDocument) -> Vec<Entry<'a>> {
+/// The light tokens, and the dark ones on top of them.
+fn themes(doc: &TokenDocument) -> (Theme<'_>, Theme<'_>) {
     let light: Tokens = doc.light.iter().map(|t| (t.name.as_str(), t)).collect();
     let mut dark = light.clone();
     dark.extend(doc.dark.iter().map(|t| (t.name.as_str(), t)));
-    let (light, dark) = (Theme::new(light), Theme::new(dark));
-    let changing = changing(&light, &dark);
-    let has_light = Themes::of(doc).light;
+    (Theme::new(light), Theme::new(dark))
+}
 
+/// Every token name once, in the order the file has them.
+fn names(doc: &TokenDocument) -> impl Iterator<Item = &str> {
     let mut seen = BTreeSet::new();
     doc.all_tokens()
         .map(|token| token.name.as_str())
-        .filter(|name| seen.insert(*name))
+        .filter(move |name| seen.insert(*name))
+}
+
+/// Every token once, with what its value stands for in the first theme that has
+/// a usable one.
+pub(in crate::core) fn resolved(doc: &TokenDocument) -> Vec<(&str, Option<&str>)> {
+    let (light, dark) = themes(doc);
+    names(doc)
+        .map(|name| {
+            let mut values = [&light, &dark]
+                .into_iter()
+                .filter_map(|theme| theme.values.get(name));
+            (name, values.find_map(|value| value.ok()))
+        })
+        .collect()
+}
+
+/// Every token that belongs to a scale, once, in the order the file has them.
+pub(super) fn entries<'a>(doc: &'a TokenDocument) -> Vec<Entry<'a>> {
+    let (light, dark) = themes(doc);
+    let changing = changing(&light, &dark);
+    let has_light = Themes::of(doc).light;
+
+    names(doc)
         .filter_map(|name| {
             let view = |label, needs, theme: &Theme<'a>| {
                 Some(View {

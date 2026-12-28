@@ -5,7 +5,7 @@
 | `loom` | TTY: the two-pane artifact menu (`/` fuzzy search, `e` expand, `Enter` opens in the browser) · non-TTY: compact snapshot with per-kind counts (`categories` in `--json`) |
 | `loom list` | Systems with token counts, source, age, and the bound marker. `--kind <all\|system\|artboard\|doc\|diagram\|other>` or `--project <dir>` lists the artifact menu instead |
 | `loom show [slug]` | Deep view: metadata, provenance, settings, rules, artifact check status |
-| `loom context [slug]` | **Agent hero:** tokens + merged Do/Don't rules + component index + artifacts in one payload |
+| `loom context [slug]` | **Read this first:** a short index with the rules, token names by role, recipes, and the commands that fetch the rest. `--tokens <group,…>` prints the values of those groups, `--full` everything at once. See the [agent contract](agent-contract.md#read-the-system-then-build) |
 | `loom component [name]` | List the system's component recipes, print one (`--css`, `--html`), or `--css` alone for the whole bundle |
 | `loom open [slug\|kind/name\|file]` | Render-if-stale and open the style guide, or open an artifact by id or path in the default browser (`--no-open`, `--regenerate`) |
 | `loom gallery [slugs…]` | One side-by-side candidate comparison page in the browser |

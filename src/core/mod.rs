@@ -29,4 +29,5 @@ pub mod gallery;
 pub mod names;
 pub mod normalize;
 pub mod styleguide;
+pub mod token_index;
 pub mod tokens;

@@ -50,8 +50,9 @@ pub fn run(cli: Cli) -> Result<Outcome> {
         Command::Show { slug } => {
             show::run(&store, slug.as_deref(), json).map(|()| Outcome::Success)
         }
-        Command::Context { slug } => {
-            context::run(&store, slug.as_deref(), json).map(|()| Outcome::Success)
+        Command::Context { slug, tokens, full } => {
+            let view = context::View::from_flags(tokens, full);
+            context::run(&store, slug.as_deref(), &view, json).map(|()| Outcome::Success)
         }
         Command::Open {
             target,
