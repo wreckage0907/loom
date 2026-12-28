@@ -34,11 +34,11 @@ pub(super) fn render_theme_picker(doc: &TokenDocument, has_recipes: bool) -> Str
 
 /// An example box carries its own theme, so the rest of the guide never
 /// changes with it and a dark-only system is dark in print and without scripts.
-fn open_box(class: &str, doc: &TokenDocument) -> String {
-    let (dark, theme) = if Themes::of(doc).light {
-        ("", "light")
-    } else {
+pub(super) fn open_box(class: &str, dark: bool) -> String {
+    let (dark, theme) = if dark {
         (" dark", "dark")
+    } else {
+        ("", "light")
     };
     format!(r#"<div class="sg-frame"><div class="{class} sg-box{dark}" data-theme="{theme}">"#)
 }
@@ -50,7 +50,7 @@ pub(super) fn render_examples(doc: &TokenDocument) -> String {
     } else {
         " The system has no dark theme, so the dark preview uses Loom's viewer colors."
     };
-    let preview = open_box("sg-preview", doc);
+    let preview = open_box("sg-preview", !Themes::of(doc).light);
     format!(
         r#"<span class="sg-section-note">Illustrative examples · this system has no component recipes</span>
 <p class="sg-comp-summary">Loom drew these from the system's tokens to show them working together. They are not components you can import.{dark}</p>
@@ -82,7 +82,7 @@ pub(super) fn render_examples(doc: &TokenDocument) -> String {
 /// HTML is the system's own file, inserted as-is (it is the thing being shown).
 pub(super) fn render_recipes(set: &ComponentSet, doc: &TokenDocument, slug: &str) -> String {
     let mut html = String::new();
-    let preview = open_box("sg-specimen", doc);
+    let preview = open_box("sg-specimen", !Themes::of(doc).light);
     let source = set
         .manifest
         .source

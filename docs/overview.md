@@ -12,13 +12,27 @@ Every design system lives in a global `~/.loom/` store. Nothing is written insid
 
 Choose a system in the terminal or run `loom open <slug>`. Overview shows where the snapshot came from, the themes it supports, the check result at generation time and a sample of the rules.
 
-Search the sidebar for a section, component or color token, then press Tab and Enter to open a result. On a phone, open **Sections** first. Escape clears the filter without changing the page. Choose **Components** for individual recipes or **Rules** for all conventions and the viewer's exception legend.
+Search the sidebar for a section, component or token, then press Tab and Enter to open a result. On a phone, open **Sections** first. Escape clears the filter without changing the page. Choose **Components** for individual recipes or **Rules** for all conventions and the viewer's exception legend.
 
 **Colors** groups tokens by family. Each row keeps the light and dark swatches side by side when you switch the guide theme. A checkerboard shows transparency. Select the name or either CSS value to copy it. From a search result, press Tab to reach the name and Enter or Space to copy.
 
 **Override** means the dark theme defines the token, even if the value matches. **Inherited** means the light declaration still applies. For example, `var(--ink)` can point to a different color when dark mode overrides `--ink`. **Dark only** and **No dark theme** mark missing samples. An alias such as `var(--ink, #123)` shows its fallback only when `--ink` is undefined. If Loom cannot resolve an alias, or a browser would reject or theme the color itself (`oklch(60%, 0.2, 40)`, `CanvasText`), the row says so instead of drawing a swatch. You can still copy the CSS value.
 
 ![Colors in the phone layout](images/guide-phone.png)
+
+Each scale has its own section, with the exact name and raw value of every token. All but Motion put a sample beside the value. When a token differs between the light and dark theme, each theme has its own value and sample. Select a name or value to copy it. A section appears only when the system has tokens for it.
+
+- **Typography** shows each size at its real size. It uses the family, weight and line height that the system pairs with the size by name, as in `--font-size-title` and `--line-height-title` or `--text-sm` and `--text-sm--line-height`. A weight or line height in the token's comment works too: `/* weight 700, line-height 1.5 */`. Numbered scales such as `--type-1` and `--font-weight-1` are not treated as pairs.
+- **Spacing** draws bars to one scale. They have their real size where there is room and shrink together on a phone.
+- **Corner radius** and **Shadows** put each token on a real box.
+- **Breakpoints** lists tokens with `screen`, `breakpoint` or `bp` in their name, the same names `loom check` uses, from narrow to wide. A name that also says another scale, such as `--screen-radius`, goes there. A length that only equals a breakpoint stays where its name puts it.
+- **Motion** lists durations, easing curves and transitions as text.
+
+If an alias points nowhere, or a value is not something Loom can draw, the row says so and keeps the raw value.
+
+![Type sizes with the weight and line height each one uses](images/guide-typography.png)
+
+![Breakpoints in the phone layout](images/guide-breakpoints-phone.png)
 
 **Components** lists each recipe by name beside its examples. Open **Guidance and code** under an example for the rule, notes, variants, sizes, states, import, source, usage code and the `loom component` command. Select a code value to copy it.
 
@@ -28,7 +42,7 @@ A system without recipes shows **Illustrative examples**, which Loom draws from 
 
 ![A dark component preview in a light guide](images/components-dark.png)
 
-Bookmark a section, color row or recipe in the local file. Back, Forward and reload work offline. Printing or disabling JavaScript shows all sections together.
+Bookmark a section, token or recipe in the local file. Back, Forward and reload work offline. Printing or disabling JavaScript shows all sections together.
 
 The file is a snapshot. To update an older guide after upgrading Loom, run `loom open <slug> --regenerate`. Add `--no-open` to rebuild without launching the browser.
 

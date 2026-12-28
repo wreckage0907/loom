@@ -876,7 +876,7 @@ fn condition_length_fix(closest: &[(&str, PxKey)]) -> String {
 
 /// Whether a custom-property name reads as a breakpoint, such as
 /// `--screen-md`, `--breakpoints-lg` or `--bp-2`.
-fn is_breakpoint_name(name: &str) -> bool {
+pub(crate) fn is_breakpoint_name(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     lower.split(['-', '_']).any(|segment| {
         matches!(

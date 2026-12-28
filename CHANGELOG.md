@@ -5,6 +5,7 @@ All notable changes to loom. Format: [Keep a Changelog](https://keepachangelog.c
 ## [Unreleased]
 
 ### Added
+- The guide has a section for each scale: Typography, Spacing, Corner radius, Shadows, Breakpoints and Motion. Each token has its name and raw value beside a sample (Motion is text only), and sidebar search finds it. Type sizes use the family, weight and line height the system pairs with them, and a token that changes with the theme shows each value beside its own sample. Values Loom cannot draw say why. Sections without tokens are left out, and `#spacing` and `#elevation` links still open the right place (#56).
 - The guide's Components section lists each recipe by name beside its examples, with guidance, code and a copyable `loom component` command under **Guidance and code**. A Preview theme control switches the examples without changing the guide's own theme, and sidebar search finds components. Systems with one theme or no recipes are labeled as such (#55).
 - The offline guide compares light and dark colors by token name. Search for a color to jump to its row and copy its name or CSS value. Unresolved aliases and colors Loom cannot draw are flagged instead of shown as an empty swatch (#54).
 - Offline style guides open on Overview with searchable sections, a phone picker and bookmarkable recipe links. Run `loom open <slug> --regenerate` to refresh a cached guide (#53).
@@ -22,6 +23,7 @@ All notable changes to loom. Format: [Keep a Changelog](https://keepachangelog.c
 - `loom check` lists core violations (colors, lengths, undefined `var()`, media conditions) in source order instead of the order the checker found them; YAML rule violations still come last (#13).
 
 ### Fixed
+- The guide no longer shows made-up type sizes and weights when a system names its sizes in a way Loom did not know, such as `--text-sm-size` or `--text-sm`. It shows every size the system defines, where it used to stop at 12.
 - A token rule that excludes the dark theme, such as `:root:not([data-theme="dark"])`, counts as light. Style guides showed its colors as dark, and `loom extract --dark` removed the rule.
 - Style guides keep recipe `:root` variables available inside specimens and open the correct section or recipe when a specimen reuses its ID.
 - `loom check` fix hints for an off-scale breakpoint name the system's breakpoint scale (up to the 6 closest, ascending) instead of a single near value, which could read as "shrink the query". The hint also offers adding a breakpoint token or declaring a gap (#12).

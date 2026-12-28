@@ -1,8 +1,7 @@
 //! Pure HTML generators for loom's browser surfaces.
 //!
-//! * [`render_style_guide`] — the full "visual truth" page (palette,
-//!   typography, spacing/radii, elevation/motion, live components, Do/Don't
-//!   strip, light/dark toggle).
+//! * [`render_style_guide`] — the full "visual truth" page (palette, one
+//!   section per scale, live components, Do/Don't strip, light/dark toggle).
 //! * [`render_artboard`] — the artboard scaffold rendered from
 //!   [`ARTBOARD_TEMPLATE`].
 //!
@@ -20,8 +19,12 @@ use crate::core::css_lexer::lex_css;
 use crate::core::normalize::{extract_colors, extract_lengths, PX_PER_EM};
 use crate::core::tokens::{CssToken, TokenDocument};
 
+mod foundations;
 mod palette;
 mod previews;
+mod scales;
+
+use scales::{entries, Entry, Kind};
 
 /// A Do/Don't rule as it should appear in the browser.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -101,19 +104,6 @@ pub(crate) fn is_safe_var_name(name: &str) -> bool {
         && rest
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-}
-
-fn css_attr(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
-    for ch in value.chars() {
-        match ch {
-            '\\' => out.push_str("\\\\"),
-            '"' => out.push_str("\\\""),
-            '\n' | '\r' => out.push(' '),
-            _ => out.push(ch),
-        }
-    }
-    out
 }
 
 /// Collect every literal chrome color/length in a set of CSS snippets.
@@ -199,56 +189,7 @@ pub(crate) fn legend_values_html(colors: &[String], lengths: &[String], class: &
     html
 }
 
-fn unique_light_tokens(doc: &TokenDocument) -> Vec<&CssToken> {
-    let mut seen = BTreeSet::new();
-    let mut out: Vec<&CssToken> = Vec::new();
-    for token in doc.light.iter().rev() {
-        if seen.insert(token.name.as_str()) {
-            out.push(token);
-        }
-    }
-    out.reverse();
-    out
-}
-
-fn is_weight_token(token: &CssToken) -> bool {
-    let name = token.name.to_ascii_lowercase();
-    name.contains("weight")
-        || (name.starts_with("--font") && token.value.trim().parse::<u16>().is_ok())
-}
-
-fn is_family_token(token: &CssToken) -> bool {
-    let name = token.name.to_ascii_lowercase();
-    let familyish = name.starts_with("--font")
-        || name.starts_with("--family")
-        || name.starts_with("--type-family");
-    if !familyish || name.contains("weight") || name.contains("size") {
-        return false;
-    }
-    let value = token.value.trim();
-    !value.is_empty()
-        && value.parse::<f64>().is_err()
-        && extract_lengths(value, PX_PER_EM).is_empty()
-}
-
-fn is_size_token(token: &CssToken) -> bool {
-    let name = token.name.to_ascii_lowercase();
-    if name.contains("weight")
-        || name.contains("family")
-        || name.contains("line-height")
-        || name.contains("tracking")
-        || name.contains("letter")
-    {
-        return false;
-    }
-    let scaleish = name.starts_with("--type")
-        || name.starts_with("--font-size")
-        || name.starts_with("--text-size")
-        || name.starts_with("--size-text");
-    scaleish && !extract_lengths(&token.value, PX_PER_EM).is_empty()
-}
-
-fn weight_label(weight: u16) -> &'static str {
+fn weight_label(weight: usize) -> &'static str {
     match weight {
         100 => "Thin",
         200 => "ExtraLight",
@@ -261,380 +202,6 @@ fn weight_label(weight: u16) -> &'static str {
         900 => "Black",
         _ => "Weight",
     }
-}
-
-fn collected_weights(doc: &TokenDocument, extra: &[(String, usize)]) -> Vec<u16> {
-    let mut weights: Vec<u16> = Vec::new();
-    for (_, weight) in extra {
-        if (100..=900).contains(weight) {
-            weights.push(*weight as u16);
-        }
-    }
-    for token in &doc.light {
-        let name = token.name.to_ascii_lowercase();
-        if is_weight_token(token) {
-            if let Ok(value) = token.value.trim().parse::<u16>() {
-                if (100..=900).contains(&value) && value % 100 == 0 {
-                    weights.push(value);
-                }
-            }
-        }
-        if let Some(comment) = &token.comment {
-            if name.starts_with("--type") || name.contains("type") {
-                weights.extend(weight_mentions(comment));
-            }
-        }
-    }
-    weights.sort_unstable();
-    weights.dedup();
-    if weights.is_empty() {
-        weights.extend([400, 700]);
-    }
-    weights
-}
-
-fn weight_mentions(comment: &str) -> Vec<u16> {
-    let mut out = Vec::new();
-    let bytes: Vec<char> = comment.chars().collect();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i].is_ascii_digit() {
-            let mut j = i;
-            while j < bytes.len() && bytes[j].is_ascii_digit() {
-                j += 1;
-            }
-            let start_ok = i == 0
-                || !(bytes[i - 1].is_ascii_alphanumeric()
-                    || bytes[i - 1] == '.'
-                    || bytes[i - 1] == '-');
-            let end_ok = j >= bytes.len() || !(bytes[j].is_ascii_alphanumeric() || bytes[j] == '.');
-            if start_ok && end_ok {
-                let text: String = bytes[i..j].iter().collect();
-                if let Ok(value) = text.parse::<u16>() {
-                    if (100..=900).contains(&value) && value % 100 == 0 {
-                        out.push(value);
-                    }
-                }
-            }
-            i = j;
-        } else {
-            i += 1;
-        }
-    }
-    out
-}
-
-fn scale_label(index: usize, total: usize) -> &'static str {
-    if total == 1 {
-        return "Body";
-    }
-    match index {
-        0 => "Display",
-        1 => "Heading",
-        2 => "Subhead",
-        3 => "Body",
-        4 => "Small",
-        5 => "Caption",
-        _ => "Fine print",
-    }
-}
-
-fn fallback_size_class(px: u32) -> &'static str {
-    match px {
-        40 => "sg-fs-40",
-        32 => "sg-fs-32",
-        24 => "sg-fs-24",
-        20 => "sg-fs-20",
-        16 => "sg-fs-16",
-        14 => "sg-fs-14",
-        13 => "sg-fs-13",
-        12 => "sg-fs-12",
-        _ => "sg-fs-16",
-    }
-}
-
-struct ScaleRow {
-    label: &'static str,
-    name: Option<String>,
-    value: String,
-    px: f64,
-}
-
-fn type_scale(doc: &TokenDocument) -> Vec<ScaleRow> {
-    let mut rows: Vec<ScaleRow> = Vec::new();
-    let mut seen: BTreeSet<i64> = BTreeSet::new();
-    for token in unique_light_tokens(doc) {
-        if !is_size_token(token) || !is_safe_var_name(&token.name) {
-            continue;
-        }
-        let Some((_, px)) = extract_lengths(&token.value, PX_PER_EM).into_iter().next() else {
-            continue;
-        };
-        let key = (px * 100.0).round() as i64;
-        if !seen.insert(key) {
-            continue;
-        }
-        rows.push(ScaleRow {
-            label: "Body",
-            name: Some(token.name.clone()),
-            value: token.value.clone(),
-            px,
-        });
-    }
-
-    rows.sort_by(|a, b| b.px.partial_cmp(&a.px).unwrap_or(std::cmp::Ordering::Equal));
-    rows.truncate(12);
-
-    if rows.is_empty() {
-        for (label, px) in [
-            ("Display", 40.0),
-            ("Title", 32.0),
-            ("Heading", 24.0),
-            ("Subhead", 20.0),
-            ("Body", 16.0),
-            ("Small", 14.0),
-            ("Caption", 12.0),
-        ] {
-            rows.push(ScaleRow {
-                label,
-                name: None,
-                value: format!("{px:.0}px"),
-                px,
-            });
-        }
-    }
-
-    let total = rows.len();
-    for (index, row) in rows.iter_mut().enumerate() {
-        row.label = scale_label(index, total);
-    }
-    rows
-}
-
-fn render_typography_section(input: &StyleGuideInput<'_>) -> String {
-    let doc = input.token_doc;
-    let families: Vec<&CssToken> = unique_light_tokens(doc)
-        .into_iter()
-        .filter(|token| is_family_token(token) && is_safe_var_name(&token.name))
-        .collect();
-    let weights = collected_weights(doc, input.font_weights);
-    let scale = type_scale(doc);
-
-    let mono_size = unique_light_tokens(doc)
-        .into_iter()
-        .find(|token| {
-            let name = token.name.to_ascii_lowercase();
-            (name.contains("mono") || name.contains("code"))
-                && is_size_token(token)
-                && is_safe_var_name(&token.name)
-        })
-        .cloned();
-
-    let mut html = String::new();
-    html.push_str("<span class=\"sg-section-note\">real sizes · extracted weights rendered</span>");
-
-    if families.is_empty() {
-        let _ = write!(
-            html,
-            "<div class=\"sg-family-list\"><div class=\"sg-family-row\"><div class=\"sg-type-meta\"><code>system default</code><span>no font-family token declared</span></div><div class=\"sg-family-sample\" style=\"font-family: var(--sg-font-body)\">The quick brown fox jumps over the lazy dog</div></div></div>"
-        );
-    } else {
-        html.push_str("<div class=\"sg-family-list\">");
-        for token in &families {
-            let name = esc(&token.name);
-            let _ = write!(
-                html,
-                "<div class=\"sg-family-row\"><div class=\"sg-type-meta\"><code>{name}</code><span>{}</span></div><div class=\"sg-family-sample\" style=\"font-family: var({name})\">The quick brown fox jumps over the lazy dog</div></div>",
-                esc(&token.value)
-            );
-        }
-        html.push_str("</div>");
-    }
-
-    html.push_str("<div class=\"sg-group\"><div class=\"sg-group-head\"><h3 class=\"sg-subtitle\">Weights</h3><span class=\"sg-group-note\">rendered at 22px</span></div><div class=\"sg-weight-list\">");
-    for weight in &weights {
-        let _ = write!(
-            html,
-            "<div class=\"sg-weight-row\"><div class=\"sg-type-meta\"><code>{weight}</code><span>{}</span></div><div class=\"sg-weight-sample\" style=\"font-weight: {weight}\">The quick brown fox jumps over the lazy dog</div></div>",
-            weight_label(*weight)
-        );
-    }
-    html.push_str("</div></div>");
-
-    html.push_str("<div class=\"sg-group\"><div class=\"sg-group-head\"><h3 class=\"sg-subtitle\">Scale</h3><span class=\"sg-group-note\">each row is the system's own token size</span></div><div class=\"sg-type-list\">");
-    for row in &scale {
-        let meta = match &row.name {
-            Some(name) => format!("<code>{}</code><span>{}</span>", esc(name), esc(&row.value)),
-            None => format!("<span>{}</span><span>{}</span>", row.label, esc(&row.value)),
-        };
-        let style = match &row.name {
-            Some(name) => format!(" style=\"font-size: var({})\"", css_attr(name)),
-            None => String::new(),
-        };
-        let class = match &row.name {
-            Some(_) => "sg-type-sample".to_string(),
-            None => format!(
-                "sg-type-sample {}",
-                fallback_size_class(row.px.round() as u32)
-            ),
-        };
-        let _ = write!(
-            html,
-            "<div class=\"sg-type-row\"><div class=\"sg-type-meta\"><span class=\"sg-role\">{}</span>{meta}</div><div class=\"{class}\"{style}>The quick brown fox jumps over the lazy dog</div></div>",
-            row.label
-        );
-    }
-    html.push_str("</div></div>");
-
-    let mono_meta = match &mono_size {
-        Some(token) => format!(
-            "<code>{}</code><span>{}</span>",
-            esc(&token.name),
-            esc(&token.value)
-        ),
-        None => "<span>Mono</span><span>13px fallback</span>".to_string(),
-    };
-    let mono_style = match &mono_size {
-        Some(token) => format!(" style=\"font-size: var({})\"", css_attr(&token.name)),
-        None => String::new(),
-    };
-    let mono_class = match &mono_size {
-        Some(_) => "sg-type-sample sg-mono",
-        None => "sg-type-sample sg-mono sg-fs-13",
-    };
-    let _ = write!(
-        html,
-        "<div class=\"sg-group\"><div class=\"sg-group-head\"><h3 class=\"sg-subtitle\">Mono</h3><span class=\"sg-group-note\">figures &amp; code</span></div><div class=\"sg-type-row\"><div class=\"sg-type-meta\"><span class=\"sg-role\">Mono</span>{mono_meta}</div><div class=\"{mono_class}\"{mono_style}>const total = 12480.55; // tabular</div></div></div>"
-    );
-
-    html
-}
-
-fn is_spacing_token(token: &CssToken) -> bool {
-    let name = token.name.to_ascii_lowercase();
-    (name.starts_with("--space")
-        || name.starts_with("--spacing")
-        || name.starts_with("--gap")
-        || name.starts_with("--inset"))
-        && !extract_lengths(&token.value, PX_PER_EM).is_empty()
-}
-
-fn is_radius_token(token: &CssToken) -> bool {
-    token.name.to_ascii_lowercase().contains("radius") && !token.value.trim().is_empty()
-}
-
-fn is_shadow_token(token: &CssToken) -> bool {
-    let name = token.name.to_ascii_lowercase();
-    name.starts_with("--elevation") || name.starts_with("--shadow") || name.contains("shadow")
-}
-
-fn is_motion_token(token: &CssToken) -> bool {
-    let name = token.name.to_ascii_lowercase();
-    name.starts_with("--motion")
-        || name.starts_with("--duration")
-        || name.starts_with("--ease")
-        || name.starts_with("--transition")
-        || name.contains("duration")
-        || name.contains("motion")
-        || name.contains("ease")
-}
-
-fn render_spacing_radii_section(doc: &TokenDocument) -> String {
-    let spacing: Vec<&CssToken> = unique_light_tokens(doc)
-        .into_iter()
-        .filter(|token| is_spacing_token(token) && is_safe_var_name(&token.name))
-        .collect();
-    let radii: Vec<&CssToken> = unique_light_tokens(doc)
-        .into_iter()
-        .filter(|token| is_radius_token(token) && is_safe_var_name(&token.name))
-        .collect();
-
-    let mut html = String::new();
-    html.push_str("<span class=\"sg-section-note\">proportional bars · real corner shapes</span>");
-
-    html.push_str("<div class=\"sg-group\"><div class=\"sg-group-head\"><h3 class=\"sg-subtitle\">Spacing</h3><span class=\"sg-group-note\">one bar per token</span></div>");
-    if spacing.is_empty() {
-        html.push_str("<p class=\"sg-empty\">No spacing tokens declared.</p>");
-    } else {
-        html.push_str("<div class=\"sg-bars\">");
-        for token in &spacing {
-            let name = esc(&token.name);
-            let _ = write!(
-                html,
-                "<div class=\"sg-bar-row\"><div class=\"sg-bar-label\">{name}</div><div class=\"sg-bar-track\"><div class=\"sg-bar-fill\" style=\"width: var({})\"></div></div><div class=\"sg-bar-value\">{}</div></div>",
-                css_attr(&token.name),
-                esc(&token.value)
-            );
-        }
-        html.push_str("</div>");
-    }
-    html.push_str("</div>");
-
-    html.push_str("<div class=\"sg-group\"><div class=\"sg-group-head\"><h3 class=\"sg-subtitle\">Radii</h3><span class=\"sg-group-note\">the system's own corner tokens</span></div>");
-    if radii.is_empty() {
-        html.push_str("<p class=\"sg-empty\">No radius tokens declared.</p>");
-    } else {
-        html.push_str("<div class=\"sg-radii\">");
-        for token in &radii {
-            let _ = write!(
-                html,
-                "<div class=\"sg-radius-box\"><div class=\"sg-radius-shape\" style=\"border-radius: var({})\"></div><div class=\"sg-radius-meta\"><code>{}</code><span>{}</span></div></div>",
-                css_attr(&token.name),
-                esc(&token.name),
-                esc(&token.value)
-            );
-        }
-        html.push_str("</div>");
-    }
-    html.push_str("</div>");
-    html
-}
-
-fn render_elevation_motion_section(doc: &TokenDocument) -> String {
-    let shadows: Vec<&CssToken> = unique_light_tokens(doc)
-        .into_iter()
-        .filter(|token| is_shadow_token(token) && is_safe_var_name(&token.name))
-        .collect();
-    let motions: Vec<&CssToken> = unique_light_tokens(doc)
-        .into_iter()
-        .filter(|token| is_motion_token(token) && is_safe_var_name(&token.name))
-        .collect();
-
-    if shadows.is_empty() && motions.is_empty() {
-        return String::new();
-    }
-
-    let mut html = String::new();
-    html.push_str("<span class=\"sg-section-note\">shadows rendered · motion tokens listed</span>");
-
-    if !shadows.is_empty() {
-        html.push_str("<div class=\"sg-group\"><div class=\"sg-group-head\"><h3 class=\"sg-subtitle\">Elevation</h3><span class=\"sg-group-note\">each box uses the token shadow</span></div><div class=\"sg-shadows\">");
-        for token in &shadows {
-            let _ = write!(
-                html,
-                "<div class=\"sg-shadow-box\"><div class=\"sg-shadow-demo\" style=\"box-shadow: var({})\"></div><div class=\"sg-shadow-meta\"><code>{}</code><br>{}</div></div>",
-                css_attr(&token.name),
-                esc(&token.name),
-                esc(&token.value)
-            );
-        }
-        html.push_str("</div></div>");
-    }
-
-    if !motions.is_empty() {
-        html.push_str("<div class=\"sg-group\"><div class=\"sg-group-head\"><h3 class=\"sg-subtitle\">Motion</h3><span class=\"sg-group-note\">duration &amp; easing tokens</span></div><div class=\"sg-chips\">");
-        for token in &motions {
-            let _ = write!(
-                html,
-                "<span class=\"sg-chip-meta\"><code>{}</code> {}</span>",
-                esc(&token.name),
-                esc(&token.value)
-            );
-        }
-        html.push_str("</div></div>");
-    }
-
-    html
 }
 
 /// The themes a system defines, as every section of the guide reports them.
@@ -679,39 +246,49 @@ fn pick_var(doc: &TokenDocument, candidates: &[&str], fallback: &str) -> String 
     format!("var({fallback})")
 }
 
-fn pick_family(doc: &TokenDocument) -> String {
-    let families: Vec<&CssToken> = unique_light_tokens(doc)
-        .into_iter()
-        .filter(|token| is_family_token(token) && is_safe_var_name(&token.name))
+/// The names of the usable font-family tokens in the light theme.
+fn families(doc: &TokenDocument) -> Vec<&CssToken> {
+    let usable = |entry: &Entry| entry.kind == Kind::Family && entry.value().is_some();
+    let names: BTreeSet<&str> = entries(doc)
+        .iter()
+        .filter(|entry| usable(entry))
+        .map(|entry| entry.name)
         .collect();
-    for needle in ["sans", "body", "primary", "1"] {
-        if let Some(token) = families
-            .iter()
-            .find(|token| token.name.to_ascii_lowercase().contains(needle))
-        {
-            return format!("var({})", token.name);
-        }
-    }
-    if let Some(token) = families.first() {
-        return format!("var({})", token.name);
-    }
-    "var(--sg-font-body-fallback)".to_string()
+    doc.light
+        .iter()
+        .filter(|token| names.contains(token.name.as_str()) && is_safe_var_name(&token.name))
+        .collect()
+}
+
+fn pick_family(doc: &TokenDocument) -> String {
+    let families = families(doc);
+    ["sans", "body", "primary", "1"]
+        .iter()
+        .find_map(|needle| {
+            families
+                .iter()
+                .find(|token| token.name.to_ascii_lowercase().contains(needle))
+        })
+        .or(families.first())
+        .map_or_else(
+            || "var(--sg-font-body-fallback)".to_string(),
+            |token| format!("var({})", token.name),
+        )
 }
 
 fn pick_mono_family(doc: &TokenDocument) -> String {
-    let families: Vec<&CssToken> = unique_light_tokens(doc)
-        .into_iter()
-        .filter(|token| is_family_token(token) && is_safe_var_name(&token.name))
-        .collect();
-    if let Some(token) = families.iter().find(|token| {
-        let name = token.name.to_ascii_lowercase();
-        name.contains("mono")
-            || name.contains("code")
-            || token.value.to_ascii_lowercase().contains("mono")
-    }) {
-        return format!("var({})", token.name);
-    }
-    "var(--sg-font-mono-fallback)".to_string()
+    families(doc)
+        .iter()
+        .find(|token| {
+            let name = token.name.to_ascii_lowercase();
+            name.contains("mono")
+                || name.contains("code")
+                || token.value.to_ascii_lowercase().contains("mono")
+        })
+        .map_or_else(
+            || "var(--sg-font-mono-fallback)".to_string(),
+            |token| format!("var({})", token.name),
+        )
 }
 
 fn render_component_vars(doc: &TokenDocument) -> String {
@@ -725,6 +302,11 @@ fn render_component_vars(doc: &TokenDocument) -> String {
     });
     let doc = dark_only.as_ref().unwrap_or(doc);
     let (family, mono) = (pick_family(doc), pick_mono_family(doc));
+    // Set again on each box, where the box's theme decides what they mean.
+    let _ = writeln!(
+        css,
+        ".sg-box {{\n  --sg-font-body: {family};\n  --sg-font-mono: {mono};\n}}"
+    );
     css.push_str(".sg-preview {\n");
     let _ = writeln!(
         css,
@@ -1105,72 +687,38 @@ form.sg-themes { display: none; }
 .sg-meta { display: flex; flex-wrap: wrap; column-gap: 8px; }
 .sg-usage { color: var(--sg-accent-ink); }
 .sg-warning { color: var(--sg-negative); }
-.sg-family-list { display: flex; flex-direction: column; }
-.sg-family-row { display: flex; flex-wrap: wrap; align-items: baseline;
-  justify-content: space-between; gap: 12px; padding: 10px 0;
-  border-bottom: 1px solid var(--sg-border); }
-.sg-family-sample { font-size: 20px; overflow-wrap: anywhere; }
-.sg-type-list { display: flex; flex-direction: column; }
-.sg-type-row { display: grid; grid-template-columns: 220px minmax(0, 1fr);
-  gap: 20px; align-items: baseline; padding: 12px 0;
-  border-bottom: 1px solid var(--sg-border); }
-.sg-type-row:last-child { border-bottom: 0; }
-.sg-type-meta { display: flex; flex-wrap: wrap; align-items: baseline;
-  gap: 6px; font-family: var(--sg-font-mono); font-size: 12px;
-  color: var(--sg-ink-3); overflow-wrap: anywhere; }
-.sg-type-meta code { color: var(--sg-ink); }
-.sg-role { font-size: 10px; font-weight: 700; letter-spacing: 0.08em;
-  text-transform: uppercase; color: var(--sg-accent-ink); }
-.sg-type-sample { min-width: 0; overflow-wrap: anywhere; line-height: 1.15;
-  font-family: var(--sg-font-body); }
-.sg-weight-list { display: flex; flex-direction: column; }
-.sg-weight-row { display: grid; grid-template-columns: 220px minmax(0, 1fr);
-  gap: 20px; align-items: baseline; padding: 8px 0; }
-.sg-weight-sample { font-size: 22px; line-height: 1.3;
-  font-family: var(--sg-font-body); overflow-wrap: anywhere; }
-.sg-mono { font-family: var(--sg-font-mono); }
-.sg-fs-40 { font-size: 40px; }
-.sg-fs-32 { font-size: 32px; }
-.sg-fs-24 { font-size: 24px; }
-.sg-fs-20 { font-size: 20px; }
-.sg-fs-16 { font-size: 16px; }
-.sg-fs-14 { font-size: 14px; }
-.sg-fs-13 { font-size: 13px; }
-.sg-fs-12 { font-size: 12px; }
-.sg-bars { display: flex; flex-direction: column; gap: 8px; }
-.sg-bar-row { display: grid; grid-template-columns: 180px minmax(0, 1fr) 70px;
-  gap: 12px; align-items: center; }
-.sg-bar-label { font-family: var(--sg-font-mono); font-size: 12px;
-  color: var(--sg-ink-3); overflow-wrap: anywhere; }
-.sg-bar-track { background: var(--sg-surface-alt); border-radius: 4px;
-  overflow: hidden; height: 12px; }
-.sg-bar-fill { height: 100%; min-width: 2px; background: var(--sg-accent);
-  border-radius: 4px; }
-.sg-bar-value { font-family: var(--sg-font-mono); font-size: 11px;
-  color: var(--sg-ink-3); text-align: right; }
-.sg-radii { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
-  gap: 12px; }
-.sg-radius-box { background: var(--sg-surface); border: 1px solid var(--sg-border);
-  padding: 14px; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
-.sg-radius-shape { width: 100%; height: 56px; background: var(--sg-accent-soft);
+.sg-tokens { display: flex; flex-direction: column; }
+.sg-token { display: flex; flex-direction: column; gap: 8px; padding: 10px 0;
+  border-bottom: 1px solid var(--sg-border); scroll-margin-top: 16px; }
+.sg-view { display: grid; grid-template-columns: 280px minmax(0, 1fr); gap: 8px 24px;
+  align-items: center; }
+.sg-token:target { background: var(--sg-accent-soft); }
+.sg-token-text { min-width: 0; display: flex; flex-direction: column; gap: 2px; font-size: 13px; }
+.sg-token-value { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 8px; }
+.sg-token-value .sg-copy { color: var(--sg-ink-2); }
+.sg-token-theme { min-width: 36px; font-size: 12px; color: var(--sg-ink-3); }
+.sg-token-facts { font-size: 12px; color: var(--sg-ink-2); }
+.sg-token-facts code { font-family: var(--sg-font-mono); }
+.sg-sample { color: var(--sg-ink); font-family: var(--sg-font-body); overflow-wrap: normal; }
+.sg-frame > .sg-sample { padding: 12px; border-radius: 8px; background: var(--sg-canvas);
   border: 1px solid var(--sg-border); }
-.sg-radius-meta { font-family: var(--sg-font-mono); font-size: 11px;
-  color: var(--sg-ink-3); display: flex; justify-content: space-between;
-  gap: 8px; overflow-wrap: anywhere; }
-.sg-radius-meta code { color: var(--sg-ink); }
-.sg-shadows { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
-  gap: 12px; }
-.sg-shadow-box { background: var(--sg-surface); border: 1px solid var(--sg-border);
-  border-radius: 12px; padding: 18px; min-height: 80px; display: flex;
-  flex-direction: column; justify-content: space-between; gap: 10px; }
-.sg-shadow-demo { width: 100%; height: 40px; border-radius: 8px;
-  background: var(--sg-surface-alt); }
-.sg-shadow-meta { font-family: var(--sg-font-mono); font-size: 11px;
-  color: var(--sg-ink-3); overflow-wrap: anywhere; }
-.sg-chips { display: flex; flex-wrap: wrap; gap: 8px; }
-.sg-chip-meta { font-family: var(--sg-font-mono); font-size: 12px;
-  border: 1px solid var(--sg-border); background: var(--sg-surface);
-  border-radius: 999px; padding: 5px 12px; color: var(--sg-ink-2); }
+.sg-cards .sg-frame > .sg-sample { padding: 0; border: 0; }
+.sg-type-sample { line-height: 1.15; padding: 4px 0; overflow-x: auto; }
+.sg-family-sample { font-size: 20px; }
+.sg-weight-sample { font-size: 22px; line-height: 1.3; }
+.sg-leading-sample { font-size: 16px; max-width: 420px; }
+.sg-mono { font-family: var(--sg-font-mono); }
+.sg-bar { height: 12px; overflow: hidden; border-radius: 4px; background: var(--sg-surface-alt); }
+.sg-bar-fill { height: 100%; min-width: 2px; background: var(--sg-accent); }
+.sg-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 16px; }
+.sg-cards .sg-token { gap: 20px; padding: 16px; border-radius: 12px;
+  border: 1px solid var(--sg-border); background: var(--sg-surface); }
+.sg-cards .sg-view { display: flex; flex-direction: column-reverse; align-items: stretch; }
+.sg-radius-shape { height: 72px; background: var(--sg-accent-soft);
+  border: 1px solid var(--sg-accent); }
+.sg-shadow-stage { padding: 28px; border-radius: 8px; background: var(--sg-surface-alt); }
+.sg-shadow-shape { height: 56px; border-radius: 8px; background: var(--sg-surface); }
+.sg-alias { position: absolute; }
 .sg-preview { background: var(--sg-surface); border: 1px solid var(--sg-border);
   border-radius: 16px; padding: 28px; display: flex; flex-direction: column;
   gap: 20px; }
@@ -1309,9 +857,8 @@ form.sg-themes { display: none; }
   .sg-comp { grid-template-columns: minmax(0, 1fr); padding: 0 0 20px; }
   .sg-comp-head { grid-row: auto; flex-flow: row wrap; align-items: baseline; gap: 4px 10px; }
   .pv-input { min-width: 0; }
-  .sg-type-row, .sg-weight-row { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+  .sg-view { grid-template-columns: minmax(0, 1fr); }
   .sg-rules { grid-template-columns: minmax(0, 1fr); }
-  .sg-bar-row { grid-template-columns: 120px minmax(0, 1fr) 56px; }
 }
 @media screen and (max-width: 640px) {
   .sg-colors, .sg-colors caption, .sg-colors tbody { display: block; }
@@ -1331,7 +878,7 @@ form.sg-themes { display: none; }
   .sg-nav, .sg-ready .sg-toggle, .sg-ready form.sg-themes, .sg-toast { display: none; }
   .sg-comp-details::details-content { content-visibility: visible; }
   .sg-section > * { margin: 12px 0; }
-  .sg-colors tr, .sg-rule, .sg-type-row { break-inside: avoid; }
+  .sg-colors tr, .sg-rule, .sg-token { break-inside: avoid; }
   .sg-shell { print-color-adjust: exact; background: var(--sg-canvas); }
 }
 "##;
@@ -1373,7 +920,12 @@ const GUIDE_SCRIPT: &str = r#"
     return {node, name, kind: 'Colors · ' + node.closest('table').caption.textContent,
       tag: 'code', block: 'center', text: name};
   });
-  const destinations = recipes.concat(colors);
+  const tokens = Array.from(main.querySelectorAll(':scope > :not(#components) .sg-token-name'), button => {
+    const name = button.dataset.copy;
+    const section = button.closest('.sg-section').querySelector('.sg-section-title').textContent;
+    return {node: button.closest('.sg-token'), name, kind: section, tag: 'code', block: 'center', text: name};
+  });
+  const destinations = recipes.concat(colors, tokens);
   for (const item of destinations) item.hash = '#' + encodeURIComponent(item.node.id);
   const picker = nav.querySelector('#sg-picker');
   const search = nav.querySelector('input');
@@ -1401,7 +953,7 @@ const GUIDE_SCRIPT: &str = r#"
         matches++;
       }
     }
-    empty.textContent = matches ? '' : 'No matching sections, components or colors. Clear search with Escape.';
+    empty.textContent = matches ? '' : 'No matching sections, components or tokens. Clear search with Escape.';
   }
   function clearSearch() {
     search.value = '';
@@ -1437,7 +989,8 @@ const GUIDE_SCRIPT: &str = r#"
   function navigate(moveFocus) {
     const id = location.hash.slice(1);
     const target = destinations.find(item => item.hash === location.hash);
-    const active = target ? target.node.closest('.sg-section') : sections.find(section => section.id === id) || sections[0];
+    const active = target ? target.node.closest('.sg-section')
+      : sections.find(section => section.id === id || section.firstElementChild.id === id) || sections[0];
     for (const section of sections) section.classList.toggle('sg-active', section === active);
     for (const link of links) {
       if (link.hash === '#' + active.id) {
@@ -1607,6 +1160,7 @@ pub fn render_style_guide(input: &StyleGuideInput<'_>) -> String {
 <div class="sg-legend-values">{legend}</div></footer>"#
     );
 
+    let scales = entries(input.token_doc);
     // Keep the original fragment names even where the visible label has changed.
     let sections = [
         (
@@ -1625,19 +1179,37 @@ pub fn render_style_guide(input: &StyleGuideInput<'_>) -> String {
             "typography",
             "Typography",
             "M9 5h12m-6 0v15M3 11h6m-3 0v9",
-            render_typography_section(input),
+            foundations::typography(&scales, input.font_weights),
         ),
         (
             "spacing",
-            "Spacing & Radii",
+            "Spacing",
             "M3 5v14m18-14v14M7 12h10m-8-3-3 3 3 3m6-6 3 3-3 3",
-            render_spacing_radii_section(input.token_doc),
+            foundations::spacing(&scales),
         ),
         (
-            "elevation",
-            "Elevation & Motion",
+            "radius",
+            "Corner radius",
+            "M4 20v-6A10 10 0 0 1 14 4h6",
+            foundations::radius(&scales),
+        ),
+        (
+            "shadows",
+            "Shadows",
             "M2 8l10-5 10 5-10 5ZM2 12l10 5 10-5M2 16l10 5 10-5",
-            render_elevation_motion_section(input.token_doc),
+            foundations::shadows(&scales),
+        ),
+        (
+            "breakpoints",
+            "Breakpoints",
+            "M2 5h14v11H2ZM6 20h6m6-11h4v11h-6v-4",
+            foundations::breakpoints(&scales),
+        ),
+        (
+            "motion",
+            "Motion",
+            "M3 19C13 19 11 5 21 5M3 5h5M3 10h3",
+            foundations::motion(&scales),
         ),
         (
             "components",
@@ -1652,6 +1224,12 @@ pub fn render_style_guide(input: &StyleGuideInput<'_>) -> String {
             rules,
         ),
     ];
+    // Sections that were once one page share its old fragment. The first of
+    // them that this system has keeps the link working.
+    let mut old_links: Vec<(&str, &[&str])> = vec![
+        ("spacing", &["spacing", "radius"]),
+        ("elevation", &["shadows", "motion"]),
+    ];
     let mut links = String::new();
     let mut panels = String::new();
     for (id, title, icon, body) in sections {
@@ -1659,6 +1237,14 @@ pub fn render_style_guide(input: &StyleGuideInput<'_>) -> String {
             continue;
         }
         let label = esc(title);
+        let mut alias = String::new();
+        old_links.retain(|(old, heirs)| {
+            let heir = heirs.contains(&id);
+            if heir && *old != id {
+                let _ = write!(alias, r#"<span class="sg-alias" id="{old}"></span>"#);
+            }
+            !heir
+        });
         let control = if id == "components" {
             theme_picker.as_str()
         } else {
@@ -1670,7 +1256,7 @@ pub fn render_style_guide(input: &StyleGuideInput<'_>) -> String {
         );
         let _ = writeln!(
             panels,
-            r#"<section class="sg-section" id="{id}" aria-labelledby="title-{id}"><header class="sg-section-head"><h2 class="sg-section-title" id="title-{id}" tabindex="-1">{label}</h2>{control}</header>{body}</section>"#
+            r#"<section class="sg-section" id="{id}" aria-labelledby="title-{id}">{alias}<header class="sg-section-head"><h2 class="sg-section-title" id="title-{id}" tabindex="-1">{label}</h2>{control}</header>{body}</section>"#
         );
     }
 
@@ -1710,7 +1296,7 @@ pub fn render_style_guide(input: &StyleGuideInput<'_>) -> String {
 <div id="sg-menu">
 <label class="sg-search">
 <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
-<input type="search" aria-label="Search the guide" placeholder="Search the guide" aria-description="Search sections, components or color token names" autocomplete="off">
+<input type="search" aria-label="Search the guide" placeholder="Search the guide" aria-description="Search sections, components or token names" autocomplete="off">
 </label>
 <div class="sg-links">{links}</div>
 <div class="sg-links sg-results"></div>
@@ -2018,11 +1604,11 @@ mod tests {
         // Typography: weights visibly rendered from tokens/comments.
         assert!(html.contains("font-weight: 700"));
         assert!(html.contains("font-weight: 400"));
-        assert!(html.contains(">700</code>"));
+        assert!(html.contains("data-copy=\"700\""));
         assert!(html.contains("--type-title"));
 
         // Spacing / radii / elevation / motion.
-        assert!(html.contains("style=\"width: var(--space-5)\""));
+        assert!(html.contains("id=\"token--space-5\""));
         assert!(html.contains("style=\"border-radius: var(--radius-card)\""));
         assert!(html.contains("style=\"box-shadow: var(--elevation-1dp)\""));
         assert!(html.contains("--duration-fast"));
@@ -2056,7 +1642,9 @@ mod tests {
             "palette",
             "typography",
             "spacing",
-            "elevation",
+            "radius",
+            "shadows",
+            "motion",
             "components",
             "rules",
         ] {
@@ -2067,11 +1655,40 @@ mod tests {
             previous = index;
             assert_eq!(html.matches(&format!(" id=\"{id}\"")).count(), 1);
         }
-        assert_eq!(links.matches("href=").count(), 7);
-        assert_eq!(html.matches("<section class=\"sg-section\"").count(), 7);
+        assert_eq!(links.matches("href=").count(), 9);
+        assert_eq!(html.matches("<section class=\"sg-section\"").count(), 9);
         assert!(html.contains("</svg>Colors</a>"));
         assert!(html.contains("aria-controls=\"sg-menu\""));
         assert!(html.contains("@media print"));
+    }
+
+    #[test]
+    fn old_fragments_open_the_first_section_that_replaced_them() {
+        for (css, spacing, elevation) in [
+            (
+                "--space-1: 4px; --radius-1: 4px; --shadow-1: none; --ease-1: linear",
+                "spacing",
+                Some("shadows"),
+            ),
+            (
+                "--radius-1: 4px; --ease-1: linear",
+                "radius",
+                Some("motion"),
+            ),
+            ("--space-1: 4px", "spacing", None),
+        ] {
+            let css = format!(":root {{ {css}; }}");
+            let doc = parse_tokens_css(&css);
+            let html = render_style_guide(&penny_input(&doc, &css, &[], &[], &[]));
+            let section = |id: &str| {
+                let before = html.split_once(&format!(" id=\"{id}\""))?.0;
+                let start = before.rfind("<section").unwrap_or(before.len());
+                let open = html[start..].split_once("id=\"")?.1;
+                Some(open.split_once('"')?.0)
+            };
+            assert_eq!(section("spacing"), Some(spacing));
+            assert_eq!(section("elevation"), elevation);
+        }
     }
 
     #[test]
@@ -2106,6 +1723,23 @@ mod tests {
         assert!(html.contains("check: —"));
         // The only executable script is Loom's viewer.
         assert_eq!(html.matches("<script>").count(), 1);
+    }
+
+    #[test]
+    fn a_dark_only_system_uses_its_own_fonts_in_samples() {
+        let doc = parse_tokens_css(
+            ".dark { --color-bg: #111; --font-family-body: Georgia, serif; --font-family-mono: Menlo; }",
+        );
+        let css = render_component_vars(&doc);
+        let boxes = css.split_once(".sg-box {").unwrap().1;
+        assert!(
+            boxes.contains("--sg-font-body: var(--font-family-body)"),
+            "{css}"
+        );
+        assert!(
+            boxes.contains("--sg-font-mono: var(--font-family-mono)"),
+            "{css}"
+        );
     }
 
     #[test]

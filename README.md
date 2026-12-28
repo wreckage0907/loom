@@ -60,7 +60,7 @@ loom extract ./my-app --slug app                # a codebase or a token file
 loom extract https://stripe.com --slug ref      # a live site; add --dark to merge its dark theme
 ```
 
-`loom open acme` opens an offline style guide on Overview. Search the sidebar or use **Sections** on a phone to jump to a section, component or color. Use `loom open acme --regenerate` to refresh an older guide.
+`loom open acme` opens an offline style guide on Overview. Search the sidebar or use **Sections** on a phone to jump to a section, component or token. Use `loom open acme --regenerate` to refresh an older guide.
 
 <p align="center">
   <img src="docs/images/style-guide.png" alt="Style guide Overview with search, source, themes, check result and conventions" width="88%">
