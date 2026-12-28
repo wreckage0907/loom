@@ -114,6 +114,7 @@ fn expand(pattern: &str) -> Vec<String> {
         return vec![pattern.to_owned()];
     };
     let (choices, after) = rest.split_once('}').expect("a closed brace");
+    assert!(!choices.contains('\\'), "a shell reads `\\,` as one choice");
     let tails = expand(after);
     choices
         .split(',')
@@ -356,7 +357,7 @@ proptest! {
     /// same length under a spacing name stays in Spacing.
     #[test]
     fn name_patterns_stand_for_exactly_the_names_given(
-        names in prop::collection::btree_set("--[ab12-]{1,7}|--(ink|bg)-(red|blue)-[1-4](-x)?", 0..40)
+        names in prop::collection::btree_set(r"--[ab12\\-]{1,7}|--(ink|bg)-(red|blue)-[1-4](-x)?", 0..40)
     ) {
         let given: Vec<&str> = names.iter().map(String::as_str).collect();
         let mut stood_for: Vec<String> = compact(&given).iter().flat_map(|p| expand(p)).collect();

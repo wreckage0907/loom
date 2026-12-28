@@ -223,13 +223,27 @@ fn values(store: &LoomStore, slug: &str, wanted: &[String], json: bool) -> Resul
     let tokens = TokenIndex::new(&common::read_tokens_css(store, slug)?);
     let groups = tokens.groups();
     let mut found: Vec<&TokenGroup<'_>> = Vec::new();
-    for id in wanted.iter().map(|id| id.trim()) {
+    // A trailing comma adds an empty name.
+    for id in wanted
+        .iter()
+        .map(|id| id.trim())
+        .filter(|id| !id.is_empty())
+    {
         let Some(group) = groups.iter().find(|group| group.id == id) else {
-            return Err(no_group(store, slug, id, &groups));
+            return Err(LoomError::not_found(
+                format!("system `{slug}` has no token group `{id}`"),
+                known_groups(store, slug, &groups),
+            ));
         };
         if !found.contains(&group) {
             found.push(group);
         }
+    }
+    if found.is_empty() {
+        return Err(LoomError::usage(
+            "`--tokens` needs the name of a token group",
+            known_groups(store, slug, &groups),
+        ));
     }
     let out = ValuesOutput {
         slug,
@@ -262,17 +276,16 @@ fn print_values(slug: &str, group: &GroupValues<'_>) {
     }
 }
 
-fn no_group(store: &LoomStore, slug: &str, id: &str, groups: &[TokenGroup<'_>]) -> LoomError {
-    let fix = if groups.is_empty() {
-        format!(
+/// The fix for a `--tokens` value that names no group.
+fn known_groups(store: &LoomStore, slug: &str, groups: &[TokenGroup<'_>]) -> String {
+    if groups.is_empty() {
+        return format!(
             "The system has no tokens yet. Add them to {}.",
             store.tokens_css_path(slug).display()
-        )
-    } else {
-        let ids: Vec<&str> = groups.iter().map(|group| group.id.as_str()).collect();
-        format!("Use one or more of: {}.", ids.join(", "))
-    };
-    LoomError::not_found(format!("system `{slug}` has no token group `{id}`"), fix)
+        );
+    }
+    let ids: Vec<&str> = groups.iter().map(|group| group.id.as_str()).collect();
+    format!("Use one or more of: {}.", ids.join(", "))
 }
 
 fn full(store: &LoomStore, slug: &str, cfg: &SystemConfig, json: bool) -> Result<()> {

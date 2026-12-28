@@ -358,6 +358,15 @@ fn context_tokens_returns_each_value_once_from_the_current_css() {
     ws.run(&["context", "demo", "--tokens", "spacing", "--full"])
         .assert()
         .code(2);
+    let trailing = ws.success_json(&["context", "demo", "--tokens", "spacing,", "--json"]);
+    assert_eq!(trailing["groups"].as_array().unwrap().len(), 1);
+    let empty = ws
+        .run(&["context", "demo", "--tokens", " ,", "--json"])
+        .assert()
+        .code(2);
+    let error = parse_json(&empty.get_output().stdout);
+    let fix = error["error"]["fix"].as_str().unwrap();
+    assert!(fix.contains("color-surface, color-text, spacing"), "{fix}");
 
     fs::remove_file(ws.system_dir("demo").join("tokens.css")).unwrap();
     let index = ws.success_json(&["context", "demo", "--json"]);

@@ -261,6 +261,13 @@ fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// Whether the rules in an at-rule always apply: a layer, or a feature query
+/// that asks for support. One with `not` holds the fallback for old browsers.
+fn holds_today(prelude: &str) -> bool {
+    static_regex!(r"(?i)^@(?:layer|supports)\b").is_match(prelude)
+        && !static_regex!(r"(?i)^@supports\b.*\bnot\b").is_match(prelude)
+}
+
 /// Where a rule applies, given the at-rules around it.
 fn reach(around: &[String], selector: &str) -> Reach {
     let mut asked = None;
@@ -270,7 +277,7 @@ fn reach(around: &[String], selector: &str) -> Reach {
         );
         if let Some(scheme) = scheme.captures(prelude) {
             asked = Some(theme_named(&scheme[1]));
-        } else if !static_regex!(r"(?i)^@layer\b").is_match(prelude) {
+        } else if !holds_today(prelude) {
             return Reach::Scoped;
         }
     }
@@ -311,7 +318,7 @@ pub fn compact(names: &[&str]) -> Vec<String> {
     let mut verbatim: Vec<String> = Vec::new();
     for name in names {
         match name.strip_prefix("--") {
-            Some(rest) if !rest.contains(|c: char| "{},".contains(c) || c.is_whitespace()) => {
+            Some(rest) if !rest.contains(|c: char| "{},\\".contains(c) || c.is_whitespace()) => {
                 patterns.push(rest.splitn(MAX_PARTS, '-').map(|part| vec![part]).collect());
             }
             _ => verbatim.push((*name).to_owned()),
@@ -374,6 +381,8 @@ mod tests {
                 vec!["--a-{1", "--a-2", "--a,b"],
                 vec!["--a-2", "--a-{1", "--a,b"],
             ),
+            // In a shell `{1\,2}` is one choice, so an escaped name stays whole.
+            (vec![r"--a-1\", "--a-2"], vec!["--a-2", r"--a-1\"]),
             (vec![], vec![]),
         ] {
             assert_eq!(compact(&names), patterns);
@@ -485,6 +494,18 @@ mod tests {
             ),
             ("@layer base { :root { --space-a: 1px } }", vec!["light 1px"]),
             (".dark-mode { --space-a: 1px }", vec![".dark-mode: 1px"]),
+            // A browser of today passes a feature query, so its value is the one
+            // in use, and the value before it is the fallback.
+            (
+                ":root { --space-a: 1px } @supports (color: oklch(1 0 0)) {
+                 :root { --space-a: 2px } .dark { --space-a: 3px } }",
+                vec!["light 2px", "dark 3px"],
+            ),
+            (
+                ":root { --space-a: 1px } @supports not (color: oklch(1 0 0)) {
+                 :root { --space-a: 2px } }",
+                vec!["light 1px", "@supports not (color: oklch(1 0 0)) :root: 2px"],
+            ),
         ] {
             assert_eq!(shown(css), expected, "{css}");
         }

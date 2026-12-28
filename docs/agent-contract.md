@@ -57,10 +57,10 @@ Check reports include `ok`, `mode`, `violations` (`rule`, `line`, `prop`, `value
 | Key | Holds |
 |---|---|
 | `light` | Name to value, in the order of the file |
-| `dark` | Only the names whose value the dark theme changes or adds |
-| `scoped` | Values that apply only under a condition or a class, as `{scope, values}` with a scope such as `@media (min-width: 900px) :root`. Left out when there are none |
+| `dark` | Only the names that the dark theme declares with another value, or adds. An alias such as `var(--gray-1)` is not repeated when only its target changes |
+| `scoped` | Values that apply only under a condition or a class, as `{scope, values}` with a scope such as `@media (min-width: 900px) :root`. Left out when there are none. A feature query such as `@supports (color: oklch(1 0 0))` counts as met, so its values are in `light` and `dark` |
 | `notes` | The comments beside the tokens in `tokens.css`. Left out when there are none |
 
-An unknown group exits `3`, and its `fix` lists the groups the system has. Both views read `tokens.css`, so they are right after a hand edit, even when `tokens.json` is stale or missing.
+An unknown group exits `3` and an empty one exits `2`. The `fix` lists the groups the system has. Both views read `tokens.css`, so they are right after a hand edit, even when `tokens.json` is stale or missing.
 
 `loom context --full --json` returns everything at once: `tokens.json`, `tokens.css`, settings, recipe details and artifacts. It passes 300 KB for a large system, so use it in a script, not to brief an agent. Up to version 0.1.1 this was the default.
