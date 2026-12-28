@@ -67,7 +67,9 @@ fn remark(kind: Kind, view: &View<'_>) -> String {
         });
     }
     if kind != Kind::Motion && !is_safe_var_name(&view.token.name) {
-        return warning("No sample: Loom only draws names of up to 120 letters, digits, - and _");
+        return warning(
+            "No sample: Loom only draws names of up to 120 characters from a-z, A-Z, 0-9, - and _",
+        );
     }
     if kind == Kind::Breakpoint {
         return match length(value) {

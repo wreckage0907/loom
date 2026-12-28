@@ -160,14 +160,16 @@ fn outer_references(text: &str) -> Vec<(&str, Option<&str>)> {
         let start = from + whole.end();
         let mut depth = 0usize;
         let mut close = text.len();
-        for (at, byte) in text.bytes().enumerate().skip(start) {
-            match byte {
-                b'(' => depth += 1,
-                b')' if depth == 0 => {
-                    close = at;
+        let marks =
+            static_regex!(r#""(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[()]"#).find_iter(&text[start..]);
+        for mark in marks {
+            match mark.as_str() {
+                "(" => depth += 1,
+                ")" if depth == 0 => {
+                    close = start + mark.start();
                     break;
                 }
-                b')' => depth -= 1,
+                ")" => depth -= 1,
                 _ => {}
             }
         }
@@ -178,94 +180,86 @@ fn outer_references(text: &str) -> Vec<(&str, Option<&str>)> {
     found
 }
 
-type Values<'a> = BTreeMap<&'a str, Result<&'a str, Broken<'a>>>;
+type Value<'a> = Result<&'a str, Broken<'a>>;
 
-/// What a value stands for once the tokens it names are known. As in CSS, a
-/// fallback applies when its target is missing or is itself broken.
-fn compute<'a>(mut value: &'a str, known: &Values<'a>) -> Result<&'a str, Broken<'a>> {
-    let look_up = |target| {
-        known
-            .get(target)
-            .copied()
-            .unwrap_or(Err(Broken::Missing(target)))
-    };
+/// What a value stands for. As in CSS, a fallback applies when its target is
+/// missing or is itself broken, and is not looked at otherwise. `look_up` gives
+/// the value of another token, or fails with its name when that is not known
+/// yet.
+fn compute<'a>(
+    mut value: &'a str,
+    mut look_up: impl FnMut(&'a str) -> Result<Value<'a>, &'a str>,
+) -> Result<Value<'a>, &'a str> {
     while single_call(value).is_some_and(|(name, _)| name.eq_ignore_ascii_case("var")) {
         let Some(&(target, fallback)) = outer_references(value).first() else {
             break;
         };
-        match (look_up(target), fallback) {
+        match (look_up(target)?, fallback) {
             (Err(_), Some(fallback)) => value = fallback,
-            (found, _) => return found,
+            (found, _) => return Ok(found),
         }
     }
     let mut texts = vec![value];
     while let Some(text) = texts.pop() {
         for (target, fallback) in outer_references(text) {
-            match (look_up(target), fallback) {
+            match (look_up(target)?, fallback) {
                 (Err(_), Some(fallback)) => texts.push(fallback),
-                (Err(broken), None) => return Err(broken),
+                (Err(broken), None) => return Ok(Err(broken)),
                 (Ok(_), _) => {}
             }
         }
     }
-    Ok(value)
+    Ok(Ok(value))
 }
-
-type Links<'a> = BTreeMap<&'a str, Vec<&'a str>>;
 
 /// One theme's tokens, their values, and which tokens use each of them.
 struct Theme<'a> {
     tokens: Tokens<'a>,
-    values: Values<'a>,
-    users: Links<'a>,
+    values: BTreeMap<&'a str, Value<'a>>,
+    users: BTreeMap<&'a str, BTreeSet<&'a str>>,
 }
 
 impl<'a> Theme<'a> {
-    /// Work out each token after the ones it needs. This never recurses,
-    /// because a generated file can chain thousands of aliases.
+    /// Work out each token after the ones it turns out to need. This never
+    /// recurses, because a generated file can chain thousands of aliases.
     fn new(tokens: Tokens<'a>) -> Self {
-        let mut users = Links::new();
-        let mut waiting: BTreeMap<&str, usize> = BTreeMap::new();
-        for (&name, token) in &tokens {
-            let needs: BTreeSet<&str> = references(&token.value)
-                .filter_map(|found| Some(found.get(1)?.as_str()))
-                .filter(|target| tokens.contains_key(target))
-                .collect();
-            waiting.insert(name, needs.len());
-            for target in needs {
-                users.entry(target).or_default().push(name);
+        let mut users: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+        let mut values: BTreeMap<&str, Value> = BTreeMap::new();
+        for &first in tokens.keys() {
+            if values.contains_key(first) {
+                continue;
             }
-        }
-        let mut values = Values::new();
-        let mut ready: Vec<&str> = waiting
-            .iter()
-            .filter(|(_, needs)| **needs == 0)
-            .map(|(name, _)| *name)
-            .collect();
-        loop {
-            while let Some(name) = ready.pop() {
-                waiting.remove(name);
-                if let Some(token) = tokens.get(name).filter(|_| !values.contains_key(name)) {
-                    let value = compute(&token.value, &values);
-                    values.insert(name, value);
-                }
-                for user in users.get(name).into_iter().flatten() {
-                    if let Some(needs) = waiting.get_mut(user) {
-                        *needs -= 1;
-                        if *needs == 0 {
-                            ready.push(user);
+            // Each token on the path waits for the next one. `places` finds a
+            // token on it.
+            let mut path = vec![first];
+            let mut places = BTreeMap::from([(first, 0)]);
+            while let Some((&name, token)) = path.last().and_then(|n| Some((n, tokens.get(n)?))) {
+                let found = compute(&token.value, |target| {
+                    users.entry(target).or_default().insert(name);
+                    match values.get(target) {
+                        Some(value) => Ok(*value),
+                        None if tokens.contains_key(target) => Err(target),
+                        None => Ok(Err(Broken::Missing(target))),
+                    }
+                });
+                match found {
+                    Ok(value) => {
+                        values.insert(name, value);
+                        places.remove(name);
+                        path.pop();
+                    }
+                    Err(target) => {
+                        if let Some(&start) = places.get(target) {
+                            for looped in path.drain(start..) {
+                                places.remove(looped);
+                                values.insert(looped, Err(Broken::Loop(looped)));
+                            }
+                        } else {
+                            places.insert(target, path.len());
+                            path.push(target);
                         }
                     }
                 }
-            }
-            if waiting.is_empty() {
-                break;
-            }
-            // What is left is in a loop or needs a token that is.
-            for name in in_loops(&waiting, &users) {
-                waiting.remove(name);
-                values.insert(name, Err(Broken::Loop(name)));
-                ready.push(name);
             }
         }
         Self {
@@ -274,38 +268,6 @@ impl<'a> Theme<'a> {
             users,
         }
     }
-}
-
-/// Of the tokens that are left, the ones in a loop: drop those that no other
-/// one uses until none can be dropped.
-fn in_loops<'a>(left: &BTreeMap<&'a str, usize>, users: &Links<'a>) -> Vec<&'a str> {
-    let mut needs = Links::new();
-    let mut uses: BTreeMap<&str, usize> = left.keys().map(|name| (*name, 0)).collect();
-    for (&name, count) in &mut uses {
-        for user in users.get(name).into_iter().flatten() {
-            if left.contains_key(user) {
-                needs.entry(user).or_default().push(name);
-                *count += 1;
-            }
-        }
-    }
-    let mut unused: Vec<&str> = uses
-        .iter()
-        .filter(|(_, count)| **count == 0)
-        .map(|(name, _)| *name)
-        .collect();
-    while let Some(name) = unused.pop() {
-        uses.remove(name);
-        for need in needs.get(name).into_iter().flatten() {
-            if let Some(count) = uses.get_mut(need) {
-                *count -= 1;
-                if *count == 0 {
-                    unused.push(need);
-                }
-            }
-        }
-    }
-    uses.into_keys().collect()
 }
 
 /// The tokens that change between the themes, themselves or through a token
@@ -689,6 +651,33 @@ mod tests {
         assert_eq!(value("--space-d"), Ok("4px"));
         assert_eq!(value("--space-e"), Err(Broken::Loop("--space-c")));
         assert!(value("--font-odd").is_ok());
+    }
+
+    #[test]
+    fn a_fallback_that_is_not_used_changes_nothing() {
+        let doc = parse_tokens_css(
+            r#":root { --color-bg: #fff; --space-real: 8px; --space-a: var(--space-real, var(--space-a));
+              --space-b: var(--space-a, 4px); --space-c: var(--space-d, 2px); --space-d: var(--space-c);
+              --space-e: var(--space-real, var(--night)); --night: 1px;
+              --font-odd: var(--gone, "a)b", var(--lost)); }
+              .dark { --color-bg: #111; --night: 2px; }"#,
+        );
+        let all = entries(&doc);
+        let views = |name: &str| {
+            let entry = all.iter().find(|entry| entry.name == name).unwrap();
+            &entry.views
+        };
+        assert_eq!(views("--space-a")[0].value, Ok("8px"));
+        assert_eq!(views("--space-b")[0].value, Ok("8px"));
+        for name in ["--space-c", "--space-d"] {
+            assert!(matches!(views(name)[0].value, Err(Broken::Loop(_))));
+        }
+        assert_eq!(views("--space-e").len(), 1, "the same in both themes");
+        assert_eq!(
+            views("--font-odd")[0].value,
+            Err(Broken::Missing("--lost")),
+            "a bracket in quotes does not end the fallback"
+        );
     }
 
     #[test]
