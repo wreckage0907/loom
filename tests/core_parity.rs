@@ -879,6 +879,8 @@ fn scale_sections_are_strict_clean_for_sparse_rich_and_dark_only_systems() {
         include_str!("fixtures/guide-scales.css"),
         "[data-theme=\"dark\"] { --color-bg: #101010; --type-body: 16px; --shadow-1: 0 4px 12px #000; --space-2: 8px; }",
         "@media (prefers-color-scheme: dark) { :root { --shadow-1: 0 4px 12px #000; --space-2: 7px; } } :root { --shadow-1: none; --space-2: 8px; }",
+        ":root { --color-bg: #fff; --space-1: 4px; } .dark { --color-bg: #111; --space-night: 6.25rem; }",
+        ":root { --size-page: 60rem; --space-1: 4px; --space-page: var(--size-page); --space-2: 8px; }",
     ] {
         let html = guide_html("s", "S", "", css, &parse_tokens_css(css), &[], &[], &[]);
         assert_strict_clean(css, &check_artifact_strict(&html, css));

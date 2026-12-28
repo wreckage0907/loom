@@ -1,9 +1,9 @@
 //! Side-by-side color tables for the offline style guide.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
-use super::scales::{classify, follow};
+use super::scales::classify;
 use super::{esc, Themes};
 use crate::core::normalize::{parse_color_string, Rgba};
 use crate::core::tokens::{CssToken, TokenDocument, TokenTheme};
@@ -59,15 +59,27 @@ pub(super) fn single_call(value: &str) -> Option<(&str, &str)> {
 }
 
 // Resolve aliases against the effective theme, including when the alias itself
-// is inherited but its target is overridden. A target that is itself broken
-// stays flagged, although a browser would fall back. Never put a live var() or
-// an arbitrary declaration into the viewer's inline styles.
+// is inherited but its target is overridden. A fallback applies only when its
+// target is undefined: a target that is itself broken stays flagged, although a
+// browser would fall back. Never put a live var() or an arbitrary declaration
+// into the viewer's inline styles.
 fn paint<'a>(token: &'a CssToken, theme: &Tokens<'a>) -> Paint<'a> {
-    let value = match follow(&token.value, theme) {
-        Ok(value) => value,
-        Err(_) if names_another_kind(&token.name) => return Paint::NonColor,
-        Err(_) => return Paint::Unresolved,
-    };
+    let mut value = token.value.as_str();
+    let mut seen = BTreeSet::new();
+    while let Some((_, args)) =
+        single_call(value).filter(|(name, _)| name.eq_ignore_ascii_case("var"))
+    {
+        let (target, fallback) = args
+            .split_once(',')
+            .map_or((args, None), |(target, rest)| (target, Some(rest)));
+        let target = target.trim_ascii();
+        match (theme.get(target), fallback) {
+            (Some(next), _) if seen.insert(target) => value = &next.value,
+            (None, Some(fallback)) => value = fallback.trim_ascii(),
+            _ if names_another_kind(&token.name) => return Paint::NonColor,
+            _ => return Paint::Unresolved,
+        }
+    }
     match parse_color_string(value) {
         // The normalizer is more lenient than a browser, which would drop the
         // declaration and leave an empty chip that looks transparent.

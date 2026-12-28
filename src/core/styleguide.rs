@@ -302,6 +302,11 @@ fn render_component_vars(doc: &TokenDocument) -> String {
     });
     let doc = dark_only.as_ref().unwrap_or(doc);
     let (family, mono) = (pick_family(doc), pick_mono_family(doc));
+    // Set again on each box, where the box's theme decides what they mean.
+    let _ = writeln!(
+        css,
+        ".sg-box {{\n  --sg-font-body: {family};\n  --sg-font-mono: {mono};\n}}"
+    );
     css.push_str(".sg-preview {\n");
     let _ = writeln!(
         css,
@@ -683,9 +688,10 @@ form.sg-themes { display: none; }
 .sg-usage { color: var(--sg-accent-ink); }
 .sg-warning { color: var(--sg-negative); }
 .sg-tokens { display: flex; flex-direction: column; }
-.sg-token { display: grid; grid-template-columns: 280px minmax(0, 1fr); gap: 8px 24px;
-  align-items: center; padding: 10px 0; border-bottom: 1px solid var(--sg-border);
-  scroll-margin-top: 16px; }
+.sg-token { display: flex; flex-direction: column; gap: 8px; padding: 10px 0;
+  border-bottom: 1px solid var(--sg-border); scroll-margin-top: 16px; }
+.sg-view { display: grid; grid-template-columns: 280px minmax(0, 1fr); gap: 8px 24px;
+  align-items: center; }
 .sg-token:target { background: var(--sg-accent-soft); }
 .sg-token-text { min-width: 0; display: flex; flex-direction: column; gap: 2px; font-size: 13px; }
 .sg-token-value { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 8px; }
@@ -693,7 +699,6 @@ form.sg-themes { display: none; }
 .sg-token-theme { min-width: 36px; font-size: 12px; color: var(--sg-ink-3); }
 .sg-token-facts { font-size: 12px; color: var(--sg-ink-2); }
 .sg-token-facts code { font-family: var(--sg-font-mono); }
-.sg-samples { min-width: 0; display: flex; flex-direction: column; gap: 8px; }
 .sg-sample { color: var(--sg-ink); font-family: var(--sg-font-body); overflow-wrap: normal; }
 .sg-frame > .sg-sample { padding: 12px; border-radius: 8px; background: var(--sg-canvas);
   border: 1px solid var(--sg-border); }
@@ -706,9 +711,9 @@ form.sg-themes { display: none; }
 .sg-bar { height: 12px; overflow: hidden; border-radius: 4px; background: var(--sg-surface-alt); }
 .sg-bar-fill { height: 100%; min-width: 2px; background: var(--sg-accent); }
 .sg-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 16px; }
-.sg-cards .sg-token { display: flex; flex-direction: column-reverse; align-items: stretch;
-  justify-content: flex-end; gap: 12px; padding: 16px; border-radius: 12px;
+.sg-cards .sg-token { gap: 20px; padding: 16px; border-radius: 12px;
   border: 1px solid var(--sg-border); background: var(--sg-surface); }
+.sg-cards .sg-view { display: flex; flex-direction: column-reverse; align-items: stretch; }
 .sg-radius-shape { height: 72px; background: var(--sg-accent-soft);
   border: 1px solid var(--sg-accent); }
 .sg-shadow-stage { padding: 28px; border-radius: 8px; background: var(--sg-surface-alt); }
@@ -852,7 +857,7 @@ form.sg-themes { display: none; }
   .sg-comp { grid-template-columns: minmax(0, 1fr); padding: 0 0 20px; }
   .sg-comp-head { grid-row: auto; flex-flow: row wrap; align-items: baseline; gap: 4px 10px; }
   .pv-input { min-width: 0; }
-  .sg-token { grid-template-columns: minmax(0, 1fr); }
+  .sg-view { grid-template-columns: minmax(0, 1fr); }
   .sg-rules { grid-template-columns: minmax(0, 1fr); }
 }
 @media screen and (max-width: 640px) {
@@ -1718,6 +1723,23 @@ mod tests {
         assert!(html.contains("check: —"));
         // The only executable script is Loom's viewer.
         assert_eq!(html.matches("<script>").count(), 1);
+    }
+
+    #[test]
+    fn a_dark_only_system_uses_its_own_fonts_in_samples() {
+        let doc = parse_tokens_css(
+            ".dark { --color-bg: #111; --font-family-body: Georgia, serif; --font-family-mono: Menlo; }",
+        );
+        let css = render_component_vars(&doc);
+        let boxes = css.split_once(".sg-box {").unwrap().1;
+        assert!(
+            boxes.contains("--sg-font-body: var(--font-family-body)"),
+            "{css}"
+        );
+        assert!(
+            boxes.contains("--sg-font-mono: var(--font-family-mono)"),
+            "{css}"
+        );
     }
 
     #[test]

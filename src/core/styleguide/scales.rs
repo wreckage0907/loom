@@ -1,6 +1,6 @@
 //! Sorts a system's tokens into the scales that the guide shows.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::palette::{is_color, single_call, Tokens};
 use super::Themes;
@@ -29,6 +29,7 @@ pub(super) enum Broken<'a> {
 }
 
 /// A token as one theme sees it.
+#[derive(Clone, Copy)]
 pub(super) struct View<'a> {
     /// Set when the token looks different in the other theme.
     pub label: Option<&'static str>,
@@ -38,25 +39,49 @@ pub(super) struct View<'a> {
     pub value: Result<&'a str, Broken<'a>>,
 }
 
+impl View<'_> {
+    pub fn px(&self) -> Option<f64> {
+        match length(parts(self.value.ok()?).first()?) {
+            Some(Length::Px(px)) => Some(px),
+            _ => None,
+        }
+    }
+}
+
 pub(super) struct Entry<'a> {
     pub name: &'a str,
     pub kind: Kind,
     pub views: Vec<View<'a>>,
 }
 
-impl Entry<'_> {
+impl<'a> Entry<'a> {
     /// The first usable value, for sorting and pairing.
-    pub fn value(&self) -> Option<&str> {
+    pub fn value(&self) -> Option<&'a str> {
         self.views.iter().find_map(|view| view.value.ok())
     }
 
     pub fn px(&self) -> Option<f64> {
-        parts(self.value()?)
-            .first()
-            .and_then(|part| match length(part) {
-                Some(Length::Px(px)) => Some(px),
-                _ => None,
-            })
+        self.views.iter().find(|view| view.value.is_ok())?.px()
+    }
+
+    /// The value in the theme that a view of another token shows.
+    pub fn value_beside(&self, other: &View<'_>) -> Option<&'a str> {
+        let same_theme = |view: &&View| view.dark.is_none() || view.dark == other.dark;
+        self.views.iter().find(same_theme)?.value.ok()
+    }
+
+    /// One view per theme. A token that never changes is the same in both.
+    pub fn in_each_theme(&self) -> Vec<View<'a>> {
+        match self.views[..] {
+            [view] if view.dark.is_none() => [("Light", false), ("Dark", true)]
+                .map(|(label, dark)| View {
+                    label: Some(label),
+                    dark: Some(dark),
+                    ..view
+                })
+                .to_vec(),
+            _ => self.views.clone(),
+        }
     }
 }
 
@@ -79,9 +104,17 @@ pub(super) fn length(value: &str) -> Option<Length> {
             .captures(value)?;
     let number: f64 = captures[1].parse().ok()?;
     let unit = captures.get(2).map_or("", |unit| unit.as_str());
+    // A browser clamps a length that is too big to count here.
+    let px = |px: f64| {
+        if px.is_finite() {
+            Length::Px(px)
+        } else {
+            Length::Live
+        }
+    };
     match unit.to_ascii_lowercase().as_str() {
-        "px" => Some(Length::Px(number)),
-        "rem" | "em" => Some(Length::Px(number * PX_PER_EM)),
+        "px" => Some(px(number)),
+        "rem" | "em" => Some(px(number * PX_PER_EM)),
         "" if number == 0.0 => Some(Length::Px(0.0)),
         "%" | "ch" | "ex" | "cap" | "ic" | "lh" | "rlh" | "pt" | "pc" | "in" | "cm" | "mm"
         | "q" => Some(Length::Live),
@@ -108,96 +141,206 @@ pub(super) fn parts(value: &str) -> Vec<&str> {
         .collect()
 }
 
-/// Follow a value that is only `var(…)` to what it stands for in one theme. A
-/// fallback applies when its target is undefined.
-pub(super) fn follow<'a>(mut value: &'a str, theme: &Tokens<'a>) -> Result<&'a str, Broken<'a>> {
-    let mut seen = BTreeSet::new();
-    while let Some((_, args)) =
-        single_call(value).filter(|(name, _)| name.eq_ignore_ascii_case("var"))
-    {
-        let (target, fallback) = args
-            .split_once(',')
-            .map_or((args, None), |(target, rest)| (target, Some(rest)));
-        let target = target.trim_ascii();
-        value = match (theme.get(target), fallback) {
-            (Some(next), _) if seen.insert(target) => &next.value,
-            (Some(_), _) => return Err(Broken::Loop(target)),
-            (None, Some(fallback)) => fallback.trim_ascii(),
-            (None, None) => return Err(Broken::Missing(target)),
+/// Matches a `var(` with its target and comma, or a whole quoted string, so
+/// that text inside quotes is never read as a reference.
+fn references(text: &str) -> impl Iterator<Item = regex::Captures<'_>> {
+    static_regex!(r#"(?i)"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\bvar\(\s*(--[^\s,()]+)\s*(,)?"#)
+        .captures_iter(text)
+        .filter(|found| found.get(1).is_some())
+}
+
+/// The targets a value names outside any fallback, each with its fallback.
+fn outer_references(text: &str) -> Vec<(&str, Option<&str>)> {
+    let mut found = Vec::new();
+    let mut from = 0;
+    while let Some(captures) = references(&text[from..]).next() {
+        let (Some(whole), Some(target)) = (captures.get(0), captures.get(1)) else {
+            break;
         };
+        let start = from + whole.end();
+        let mut depth = 0usize;
+        let mut close = text.len();
+        for (at, byte) in text.bytes().enumerate().skip(start) {
+            match byte {
+                b'(' => depth += 1,
+                b')' if depth == 0 => {
+                    close = at;
+                    break;
+                }
+                b')' => depth -= 1,
+                _ => {}
+            }
+        }
+        let fallback = captures.get(2).map(|_| text[start..close].trim_ascii());
+        found.push((target.as_str(), fallback));
+        from = close;
+    }
+    found
+}
+
+type Values<'a> = BTreeMap<&'a str, Result<&'a str, Broken<'a>>>;
+
+/// What a value stands for once the tokens it names are known. As in CSS, a
+/// fallback applies when its target is missing or is itself broken.
+fn compute<'a>(mut value: &'a str, known: &Values<'a>) -> Result<&'a str, Broken<'a>> {
+    let look_up = |target| {
+        known
+            .get(target)
+            .copied()
+            .unwrap_or(Err(Broken::Missing(target)))
+    };
+    while single_call(value).is_some_and(|(name, _)| name.eq_ignore_ascii_case("var")) {
+        let Some(&(target, fallback)) = outer_references(value).first() else {
+            break;
+        };
+        match (look_up(target), fallback) {
+            (Err(_), Some(fallback)) => value = fallback,
+            (found, _) => return found,
+        }
+    }
+    let mut texts = vec![value];
+    while let Some(text) = texts.pop() {
+        for (target, fallback) in outer_references(text) {
+            match (look_up(target), fallback) {
+                (Err(_), Some(fallback)) => texts.push(fallback),
+                (Err(broken), None) => return Err(broken),
+                (Ok(_), _) => {}
+            }
+        }
     }
     Ok(value)
 }
 
-/// The tokens a value mentions, and whether each has a fallback.
-fn references(value: &str) -> impl Iterator<Item = (&str, bool)> {
-    static_regex!(r"(?i)\bvar\(\s*(--[^\s,()]+)\s*(,)?")
-        .captures_iter(value)
-        .filter_map(|found| Some((found.get(1)?.as_str(), found.get(2).is_some())))
+type Links<'a> = BTreeMap<&'a str, Vec<&'a str>>;
+
+/// One theme's tokens, their values, and which tokens use each of them.
+struct Theme<'a> {
+    tokens: Tokens<'a>,
+    values: Values<'a>,
+    users: Links<'a>,
 }
 
-/// The first reference inside a value, at any depth, that a browser could not
-/// resolve. It would drop the whole declaration.
-fn broken_part<'a>(
-    value: &'a str,
-    theme: &Tokens<'a>,
-    open: &mut Vec<&'a str>,
-    sound: &mut BTreeSet<&'a str>,
-) -> Option<Broken<'a>> {
-    references(value).find_map(|(target, fallback)| {
-        let Some(next) = theme.get(target) else {
-            return (!fallback).then_some(Broken::Missing(target));
-        };
-        if sound.contains(target) {
-            return None;
+impl<'a> Theme<'a> {
+    /// Work out each token after the ones it needs. This never recurses,
+    /// because a generated file can chain thousands of aliases.
+    fn new(tokens: Tokens<'a>) -> Self {
+        let mut users = Links::new();
+        let mut waiting: BTreeMap<&str, usize> = BTreeMap::new();
+        for (&name, token) in &tokens {
+            let needs: BTreeSet<&str> = references(&token.value)
+                .filter_map(|found| Some(found.get(1)?.as_str()))
+                .filter(|target| tokens.contains_key(target))
+                .collect();
+            waiting.insert(name, needs.len());
+            for target in needs {
+                users.entry(target).or_default().push(name);
+            }
         }
-        if open.contains(&target) {
-            return Some(Broken::Loop(target));
+        let mut values = Values::new();
+        let mut ready: Vec<&str> = waiting
+            .iter()
+            .filter(|(_, needs)| **needs == 0)
+            .map(|(name, _)| *name)
+            .collect();
+        loop {
+            while let Some(name) = ready.pop() {
+                waiting.remove(name);
+                if let Some(token) = tokens.get(name).filter(|_| !values.contains_key(name)) {
+                    let value = compute(&token.value, &values);
+                    values.insert(name, value);
+                }
+                for user in users.get(name).into_iter().flatten() {
+                    if let Some(needs) = waiting.get_mut(user) {
+                        *needs -= 1;
+                        if *needs == 0 {
+                            ready.push(user);
+                        }
+                    }
+                }
+            }
+            if waiting.is_empty() {
+                break;
+            }
+            // What is left is in a loop or needs a token that is.
+            for name in in_loops(&waiting, &users) {
+                waiting.remove(name);
+                values.insert(name, Err(Broken::Loop(name)));
+                ready.push(name);
+            }
         }
-        open.push(target);
-        let broken = broken_part(&next.value, theme, open, sound);
-        open.pop();
-        if broken.is_none() {
-            sound.insert(target);
+        Self {
+            tokens,
+            values,
+            users,
         }
-        broken
-    })
-}
-
-fn resolve<'a>(token: &'a CssToken, theme: &Tokens<'a>) -> Result<&'a str, Broken<'a>> {
-    let value = follow(&token.value, theme)?;
-    match broken_part(value, theme, &mut vec![&token.name], &mut BTreeSet::new()) {
-        Some(broken) => Err(broken),
-        None => Ok(value),
     }
 }
 
-/// Whether a token, or one it refers to, changes between the themes.
-fn varies<'a>(
-    name: &'a str,
-    light: &Tokens<'a>,
-    dark: &Tokens<'a>,
-    seen: &mut BTreeSet<&'a str>,
-) -> bool {
-    if !seen.insert(name) {
-        return false;
-    }
-    match (light.get(name), dark.get(name)) {
-        (Some(a), Some(b)) => {
-            a.value != b.value
-                || a.value.to_ascii_lowercase().contains("light-dark(")
-                || references(&a.value).any(|(target, _)| varies(target, light, dark, seen))
+/// Of the tokens that are left, the ones in a loop: drop those that no other
+/// one uses until none can be dropped.
+fn in_loops<'a>(left: &BTreeMap<&'a str, usize>, users: &Links<'a>) -> Vec<&'a str> {
+    let mut needs = Links::new();
+    let mut uses: BTreeMap<&str, usize> = left.keys().map(|name| (*name, 0)).collect();
+    for (&name, count) in &mut uses {
+        for user in users.get(name).into_iter().flatten() {
+            if left.contains_key(user) {
+                needs.entry(user).or_default().push(name);
+                *count += 1;
+            }
         }
-        (a, b) => a.is_some() != b.is_some(),
     }
+    let mut unused: Vec<&str> = uses
+        .iter()
+        .filter(|(_, count)| **count == 0)
+        .map(|(name, _)| *name)
+        .collect();
+    while let Some(name) = unused.pop() {
+        uses.remove(name);
+        for need in needs.get(name).into_iter().flatten() {
+            if let Some(count) = uses.get_mut(need) {
+                *count -= 1;
+                if *count == 0 {
+                    unused.push(need);
+                }
+            }
+        }
+    }
+    uses.into_keys().collect()
 }
 
+/// The tokens that change between the themes, themselves or through a token
+/// that they use.
+fn changing<'a>(light: &Theme<'a>, dark: &Theme<'a>) -> BTreeSet<&'a str> {
+    let differs = |name: &str, token: &CssToken| {
+        light
+            .tokens
+            .get(name)
+            .is_none_or(|t| t.value != token.value)
+            || token.value.to_ascii_lowercase().contains("light-dark(")
+    };
+    let mut open: Vec<&str> = dark
+        .tokens
+        .iter()
+        .filter(|(name, token)| differs(name, token))
+        .map(|(name, _)| *name)
+        .collect();
+    let mut changing = BTreeSet::new();
+    while let Some(name) = open.pop() {
+        if changing.insert(name) {
+            open.extend(dark.users.get(name).into_iter().flatten());
+        }
+    }
+    changing
+}
+
+/// Offsets can come from other tokens, so one `var(…)` may hold several.
 pub(super) fn is_shadow(value: &str) -> bool {
-    let offsets = parts(value)
-        .into_iter()
-        .filter(|part| length(part).is_some() || part.to_ascii_lowercase().starts_with("var("))
-        .count();
-    offsets >= 2 || value.eq_ignore_ascii_case("none")
+    let parts = parts(value);
+    let lengths = parts.iter().filter(|part| length(part).is_some()).count();
+    let composed = parts
+        .iter()
+        .any(|part| part.to_ascii_lowercase().starts_with("var("));
+    lengths >= 2 || (composed && parts.len() >= 2) || value.eq_ignore_ascii_case("none")
 }
 
 pub(super) fn is_font_shorthand(value: &str) -> bool {
@@ -213,12 +356,36 @@ pub(super) fn is_weight(value: &str) -> bool {
         || value.eq_ignore_ascii_case("bold")
 }
 
+/// `--fontSizeBody` and `--font_size_body` read as `--font-size-body`.
+fn kebab(name: &str) -> String {
+    let mut out = String::with_capacity(name.len() + 4);
+    let mut after_word = false;
+    for c in name.chars() {
+        if after_word && c.is_ascii_uppercase() {
+            out.push('-');
+        }
+        after_word = c.is_ascii_lowercase() || c.is_ascii_digit();
+        out.push(if c == '_' {
+            '-'
+        } else {
+            c.to_ascii_lowercase()
+        });
+    }
+    out
+}
+
 /// The scale a token belongs to. Its value is `None` when it is broken, which
 /// leaves the name to decide. Colors have a section of their own.
-pub(super) fn classify(name: &str, value: Option<&str>) -> Option<Kind> {
-    let name = name.to_ascii_lowercase();
-    let segments: Vec<&str> = name.split(['-', '_']).filter(|s| !s.is_empty()).collect();
+pub(super) fn classify(raw_name: &str, value: Option<&str>) -> Option<Kind> {
+    let name = kebab(raw_name);
+    // `elevation1` is the word `elevation`.
+    let segments: Vec<&str> = name
+        .split('-')
+        .map(|segment| segment.trim_end_matches(|c: char| c.is_ascii_digit()))
+        .filter(|segment| !segment.is_empty())
+        .collect();
     let has = |words: &[&str]| segments.iter().any(|segment| words.contains(segment));
+    let starts = |word: &str| segments.iter().any(|segment| segment.starts_with(word));
     let fits = |test: &dyn Fn(&str) -> bool| value.is_none_or(test);
     let measured = |value: &str| parts(value).into_iter().any(|part| length(part).is_some());
 
@@ -226,7 +393,7 @@ pub(super) fn classify(name: &str, value: Option<&str>) -> Option<Kind> {
     if shadow && value.is_some_and(is_shadow) {
         return Some(Kind::Shadow);
     }
-    if is_color(&name, value) {
+    if is_color(raw_name, value) {
         return None;
     }
     if name.contains("line-height") || name.contains("lineheight") || has(&["leading", "lh"]) {
@@ -240,13 +407,13 @@ pub(super) fn classify(name: &str, value: Option<&str>) -> Option<Kind> {
         return Some(Kind::Weight);
     }
     let sized = static_regex!(
-        r"^--type(?:[-_]|$)|(?:font|text|type)[-_]?size|size-text|(?:^|[-_])text[-_].*[-_]size$"
+        r"^--type(?:-|$)|(?:font|text|type)-?size|size-text|-(?:text|typescale)-.*-size$"
     )
     .is_match(&name)
         && !name.contains("family");
     let step = value.is_some()
         && static_regex!(
-            r"(?:^|[-_])(?:text|font)(?:[-_](?:[0-9]*x*[sl]|sm|md|lg|base|body|caption|title|heading|display|small|large|lead|label|code|mono|h[1-6]|[0-9]+))+$"
+            r"-(?:text|font)(?:-(?:[0-9]*x*[sl]|sm|md|lg|base|body|caption|title|heading|display|small|large|lead|label|code|mono|h[1-6]|[0-9]+))+$"
         )
         .is_match(&name);
     if (sized || step) && fits(&|v| length(v).is_some() || is_font_shorthand(v)) {
@@ -286,9 +453,9 @@ pub(super) fn classify(name: &str, value: Option<&str>) -> Option<Kind> {
     }
     if name.contains("duration")
         || name.contains("motion")
-        || segments
-            .iter()
-            .any(|s| s.starts_with("ease") || s.starts_with("easing") || *s == "transition")
+        || starts("ease")
+        || starts("easing")
+        || starts("transition")
     {
         return Some(Kind::Motion);
     }
@@ -302,38 +469,43 @@ pub(super) fn classify(name: &str, value: Option<&str>) -> Option<Kind> {
         "ink",
         "text",
     ]);
-    (is_breakpoint_name(&name) && !role).then_some(Kind::Breakpoint)
+    let single = value.is_some_and(|value| length(value).is_some());
+    (is_breakpoint_name(raw_name) && (single || !role)).then_some(Kind::Breakpoint)
 }
 
 /// Every token that belongs to a scale, once, in the order the file has them.
-pub(super) fn entries(doc: &TokenDocument) -> Vec<Entry<'_>> {
+pub(super) fn entries<'a>(doc: &'a TokenDocument) -> Vec<Entry<'a>> {
     let light: Tokens = doc.light.iter().map(|t| (t.name.as_str(), t)).collect();
     let mut dark = light.clone();
     dark.extend(doc.dark.iter().map(|t| (t.name.as_str(), t)));
-    let themes = Themes::of(doc);
+    let (light, dark) = (Theme::new(light), Theme::new(dark));
+    let changing = changing(&light, &dark);
+    let has_light = Themes::of(doc).light;
 
-    let view = |label, needs, token, theme| View {
-        label,
-        dark: needs,
-        token,
-        value: resolve(token, theme),
-    };
     let mut seen = BTreeSet::new();
     doc.all_tokens()
         .map(|token| token.name.as_str())
         .filter(|name| seen.insert(*name))
         .filter_map(|name| {
-            let mut views = Vec::new();
-            if !themes.light {
-                views.push(view(None, Some(true), *dark.get(name)?, &dark));
-            } else if !varies(name, &light, &dark, &mut BTreeSet::new()) {
-                views.push(view(None, None, *light.get(name)?, &light));
+            let view = |label, needs, theme: &Theme<'a>| {
+                Some(View {
+                    label,
+                    dark: needs,
+                    token: theme.tokens.get(name)?,
+                    value: *theme.values.get(name)?,
+                })
+            };
+            let views: Vec<View> = if !has_light {
+                view(None, Some(true), &dark).into_iter().collect()
+            } else if !changing.contains(name) {
+                view(None, None, &light).into_iter().collect()
             } else {
-                if let Some(token) = light.get(name) {
-                    views.push(view(Some("Light"), Some(false), token, &light));
-                }
-                views.push(view(Some("Dark"), Some(true), *dark.get(name)?, &dark));
-            }
+                let both = [
+                    view(Some("Light"), Some(false), &light),
+                    view(Some("Dark"), Some(true), &dark),
+                ];
+                both.into_iter().flatten().collect()
+            };
             let value = views.iter().find_map(|view| view.value.ok());
             let kind = classify(name, value)?;
             Some(Entry { name, kind, views })
@@ -350,40 +522,37 @@ pub(super) fn partner<'e, 'a>(
     kind: Kind,
     all: &'e [Entry<'a>],
 ) -> Option<&'e Entry<'a>> {
-    let size = size.to_ascii_lowercase();
-    let stem = static_regex!(r"[-_]+size$").replace(&size, "");
-    let step = static_regex!(r"^--(?:font-size|text-size|size-text|type|text|font)[-_]+")
-        .replace(&stem, "");
+    let size = kebab(size);
+    let stem = static_regex!(r"-+size$").replace(&size, "");
+    let step =
+        static_regex!(r"^--(?:font-size|text-size|size-text|type|text|font)-+").replace(&stem, "");
     let property = match kind {
         Kind::LineHeight => static_regex!(r"^(?:line-height|leading|lh)$"),
         Kind::Weight => static_regex!(r"^(?:font-)?weight$"),
         _ => static_regex!(r"^(?:font-family|family|font)$"),
     };
     let prefix = match kind {
-        Kind::LineHeight => static_regex!(r"^--(?:line-height|leading|lh)[-_]+"),
-        Kind::Weight => static_regex!(r"^--(?:font-)?weight[-_]+"),
-        _ => static_regex!(r"^--(?:font-family|family|font)[-_]+"),
+        Kind::LineHeight => static_regex!(r"^--(?:line-height|leading|lh)-+"),
+        Kind::Weight => static_regex!(r"^--(?:font-)?weight-+"),
+        _ => static_regex!(r"^--(?:font-family|family|font)-+"),
     };
     let named = step.contains(|c: char| c.is_ascii_alphabetic())
         || (kind == Kind::LineHeight && size.starts_with("--font-size"));
-    let candidates = || {
-        all.iter()
-            .filter(|entry| entry.kind == kind && entry.value().is_some())
+    let candidates: Vec<(String, &Entry)> = all
+        .iter()
+        .filter(|entry| entry.kind == kind && entry.value().is_some())
+        .map(|entry| (kebab(entry.name), entry))
+        .collect();
+    let extends = |name: &str| {
+        name.strip_prefix(&*stem)
+            .is_some_and(|rest| property.is_match(rest.trim_start_matches('-')))
     };
-    let extends = |entry: &&Entry| {
-        entry
-            .name
-            .to_ascii_lowercase()
-            .strip_prefix(&*stem)
-            .is_some_and(|rest| property.is_match(rest.trim_start_matches(['-', '_'])))
-    };
-    let same_step = |entry: &&Entry| {
-        let name = entry.name.to_ascii_lowercase();
-        named && prefix.is_match(&name) && prefix.replace(&name, "") == step
-    };
-    candidates()
-        .find(extends)
-        .or_else(|| candidates().find(same_step))
+    let same_step = |name: &str| named && prefix.is_match(name) && prefix.replace(name, "") == step;
+    candidates
+        .iter()
+        .find(|(name, _)| extends(name))
+        .or_else(|| candidates.iter().find(|(name, _)| same_step(name)))
+        .map(|(_, entry)| *entry)
 }
 
 #[cfg(test)]
@@ -422,6 +591,18 @@ mod tests {
             ("--text-sm-tracking", "0.02em", None),
             ("--font-style", "italic", None),
             ("--type-scale", "1.25", None),
+            ("--md-sys-typescale-body-large-size", "16px", Some(Size)),
+            ("--fontSizeBody", "16px", Some(Size)),
+            ("--fontStack-sansSerif", "Georgia, serif", Some(Family)),
+            ("--spaceUnit", "4px", Some(Spacing)),
+            ("--elevation1", "0 1px 2px #000", Some(Shadow)),
+            (
+                "--shadow-composed",
+                "inset var(--offset) #000",
+                Some(Shadow),
+            ),
+            ("--transitions-button", "all 120ms", Some(Motion)),
+            ("--bp-text", "900px", Some(Breakpoint)),
             ("--max-width-xl", "768px", None),
             ("--release-width", "300px", None),
             ("--space-ratio", "2", None),
@@ -457,6 +638,8 @@ mod tests {
             ("calc(1px + 2vw)", Some(Length::Live)),
             ("768", None),
             ("120ms", None),
+            ("1e999px", Some(Length::Live)),
+            ("1e308em", Some(Length::Live)),
             ("12px 16px", None),
             ("(min-width: 900px)", None),
         ] {
@@ -485,6 +668,46 @@ mod tests {
         assert!(matches!(broken[3], Some(Broken::Loop(_))));
         assert_eq!(broken[4], None);
         assert_eq!(broken[5], Some(Broken::Loop("--space-f")));
+    }
+
+    #[test]
+    fn values_follow_the_css_rules_for_fallbacks_strings_and_loops() {
+        let doc = parse_tokens_css(
+            r#":root { --lost: var(--gone); --space-a: var(--lost, 12px);
+              --space-b: calc(var(--lost, var(--gone, 2px)) * 2);
+              --space-c: var(--space-c, 4px); --space-d: var(--space-c, 4px);
+              --space-e: var(--space-c); --font-odd: "var(--gone)", monospace; }"#,
+        );
+        let all = entries(&doc);
+        let value = |name: &str| {
+            let entry = all.iter().find(|entry| entry.name == name).unwrap();
+            entry.views[0].value
+        };
+        assert_eq!(value("--space-a"), Ok("12px"));
+        assert!(value("--space-b").is_ok());
+        assert_eq!(value("--space-c"), Err(Broken::Loop("--space-c")));
+        assert_eq!(value("--space-d"), Ok("4px"));
+        assert_eq!(value("--space-e"), Err(Broken::Loop("--space-c")));
+        assert!(value("--font-odd").is_ok());
+    }
+
+    #[test]
+    fn long_alias_chains_neither_overflow_the_stack_nor_stall() {
+        let mut css = String::from(":root { --color-bg: #fff;");
+        for i in 0..20_000 {
+            css.push_str(&format!("--space-{i}: var(--space-{});", i + 1));
+            css.push_str(&format!("--gap-{i}: calc(var(--gap-{}) * 1);", i + 1));
+        }
+        css.push_str("--space-20000: 4px; --gap-20000: 1px; } .dark { --gap-20000: 2px; }");
+        let doc = parse_tokens_css(&css);
+        let all = entries(&doc);
+        assert_eq!(all.len(), 40_002);
+        assert_eq!(all[0].value(), Some("4px"));
+        assert_eq!(
+            all[1].views.len(),
+            2,
+            "a change at the end of a chain shows"
+        );
     }
 
     #[test]
@@ -540,5 +763,13 @@ mod tests {
             pair("--font-size-2", Kind::LineHeight),
             Some("--line-height-2")
         );
+
+        let doc = parse_tokens_css(
+            ":root { --fontSizeBody: 16px; --fontWeightBody: 600; --lineHeightBody: 1.4; }",
+        );
+        let all = entries(&doc);
+        let pair = |kind| partner("--fontSizeBody", kind, &all).map(|entry| entry.name);
+        assert_eq!(pair(Kind::Weight), Some("--fontWeightBody"));
+        assert_eq!(pair(Kind::LineHeight), Some("--lineHeightBody"));
     }
 }

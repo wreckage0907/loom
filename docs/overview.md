@@ -20,13 +20,13 @@ Search the sidebar for a section, component or token, then press Tab and Enter t
 
 ![Colors in the phone layout](images/guide-phone.png)
 
-Each scale has its own section, with the exact name and raw value of every token beside a sample. Select either to copy it. A section appears only when the system has tokens for it.
+Each scale has its own section, with the exact name and raw value of every token. All but Motion put a sample beside the value. When a token differs between the light and dark theme, each theme has its own value and sample. Select a name or value to copy it. A section appears only when the system has tokens for it.
 
 - **Typography** shows each size at its real size. It uses the family, weight and line height that the system pairs with the size by name, as in `--font-size-title` and `--line-height-title` or `--text-sm` and `--text-sm--line-height`. A weight or line height in the token's comment works too: `/* weight 700, line-height 1.5 */`. Numbered scales such as `--type-1` and `--font-weight-1` are not treated as pairs.
 - **Spacing** draws bars to one scale. They have their real size where there is room and shrink together on a phone.
-- **Corner radius** and **Shadows** put each token on a real box. A shadow that changes with the theme has a sample in each.
-- **Breakpoints** lists tokens with `screen`, `breakpoint` or `bp` in their name, the same names `loom check` uses, from narrow to wide. A length that only equals a breakpoint stays where its name puts it.
-- **Motion** lists durations, easing curves and transitions.
+- **Corner radius** and **Shadows** put each token on a real box.
+- **Breakpoints** lists tokens with `screen`, `breakpoint` or `bp` in their name, the same names `loom check` uses, from narrow to wide. A name that also says another scale, such as `--screen-radius`, goes there. A length that only equals a breakpoint stays where its name puts it.
+- **Motion** lists durations, easing curves and transitions as text.
 
 If an alias points nowhere, or a value is not something Loom can draw, the row says so and keeps the raw value.
 
