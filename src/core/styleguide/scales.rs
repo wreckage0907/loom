@@ -144,7 +144,7 @@ pub(super) fn parts(value: &str) -> Vec<&str> {
 /// Matches a `var(` with its target and comma, or a whole quoted string, so
 /// that text inside quotes is never read as a reference.
 fn references(text: &str) -> impl Iterator<Item = regex::Captures<'_>> {
-    static_regex!(r#"(?i)"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\bvar\(\s*(--[^\s,()]+)\s*(,)?"#)
+    static_regex!(r#"(?is)"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\bvar\(\s*(--[^\s,()]+)\s*(,)?"#)
         .captures_iter(text)
         .filter(|found| found.get(1).is_some())
 }
@@ -160,8 +160,8 @@ fn outer_references(text: &str) -> Vec<(&str, Option<&str>)> {
         let start = from + whole.end();
         let mut depth = 0usize;
         let mut close = text.len();
-        let marks =
-            static_regex!(r#""(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[()]"#).find_iter(&text[start..]);
+        let marks = static_regex!(r#"(?s)"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[()]"#)
+            .find_iter(&text[start..]);
         for mark in marks {
             match mark.as_str() {
                 "(" => depth += 1,
@@ -182,34 +182,47 @@ fn outer_references(text: &str) -> Vec<(&str, Option<&str>)> {
 
 type Value<'a> = Result<&'a str, Broken<'a>>;
 
-/// What a value stands for. As in CSS, a fallback applies when its target is
-/// missing or is itself broken, and is not looked at otherwise. `look_up` gives
-/// the value of another token, or fails with its name when that is not known
-/// yet.
-fn compute<'a>(
-    mut value: &'a str,
-    mut look_up: impl FnMut(&'a str) -> Result<Value<'a>, &'a str>,
-) -> Result<Value<'a>, &'a str> {
-    while single_call(value).is_some_and(|(name, _)| name.eq_ignore_ascii_case("var")) {
-        let Some(&(target, fallback)) = outer_references(value).first() else {
-            break;
-        };
-        match (look_up(target)?, fallback) {
-            (Err(_), Some(fallback)) => value = fallback,
-            (found, _) => return Ok(found),
+/// Works out what a value stands for. As in CSS, a fallback applies when its
+/// target is missing or is itself broken, and is not looked at otherwise.
+struct Reader<'a> {
+    value: &'a str,
+    /// Whether the value is one `var(…)` and nothing else.
+    alias: bool,
+    /// The references still to look up, the next one last.
+    open: Vec<(&'a str, Option<&'a str>)>,
+}
+
+impl<'a> Reader<'a> {
+    fn new(value: &'a str) -> Self {
+        let mut open = outer_references(value);
+        open.reverse();
+        Self {
+            value,
+            alias: single_call(value).is_some_and(|(name, _)| name.eq_ignore_ascii_case("var")),
+            open,
         }
     }
-    let mut texts = vec![value];
-    while let Some(text) = texts.pop() {
-        for (target, fallback) in outer_references(text) {
-            match (look_up(target)?, fallback) {
-                (Err(_), Some(fallback)) => texts.push(fallback),
+
+    /// `look_up` gives the value of another token, or fails with its name when
+    /// that is not known yet. Reading then stops, and goes on from the same
+    /// reference the next time.
+    fn read(
+        &mut self,
+        mut look_up: impl FnMut(&'a str) -> Result<Value<'a>, &'a str>,
+    ) -> Result<Value<'a>, &'a str> {
+        while let Some(&(target, fallback)) = self.open.last() {
+            let found = look_up(target)?;
+            self.open.pop();
+            match (found, fallback) {
+                (Err(_), Some(fallback)) if self.alias => *self = Self::new(fallback),
+                (Err(_), Some(fallback)) => self.open.extend(Self::new(fallback).open),
+                (found, _) if self.alias => return Ok(found),
                 (Err(broken), None) => return Ok(Err(broken)),
                 (Ok(_), _) => {}
             }
         }
+        Ok(Ok(self.value))
     }
-    Ok(Ok(value))
 }
 
 /// One theme's tokens, their values, and which tokens use each of them.
@@ -225,16 +238,17 @@ impl<'a> Theme<'a> {
     fn new(tokens: Tokens<'a>) -> Self {
         let mut users: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
         let mut values: BTreeMap<&str, Value> = BTreeMap::new();
-        for &first in tokens.keys() {
+        for (&first, token) in &tokens {
             if values.contains_key(first) {
                 continue;
             }
             // Each token on the path waits for the next one. `places` finds a
             // token on it.
-            let mut path = vec![first];
+            let mut path = vec![(first, Reader::new(&token.value))];
             let mut places = BTreeMap::from([(first, 0)]);
-            while let Some((&name, token)) = path.last().and_then(|n| Some((n, tokens.get(n)?))) {
-                let found = compute(&token.value, |target| {
+            while let Some((name, reader)) = path.last_mut() {
+                let name = *name;
+                let found = reader.read(|target| {
                     users.entry(target).or_default().insert(name);
                     match values.get(target) {
                         Some(value) => Ok(*value),
@@ -250,13 +264,13 @@ impl<'a> Theme<'a> {
                     }
                     Err(target) => {
                         if let Some(&start) = places.get(target) {
-                            for looped in path.drain(start..) {
+                            for (looped, _) in path.drain(start..) {
                                 places.remove(looped);
                                 values.insert(looped, Err(Broken::Loop(looped)));
                             }
-                        } else {
+                        } else if let Some(token) = tokens.get(target) {
                             places.insert(target, path.len());
-                            path.push(target);
+                            path.push((target, Reader::new(&token.value)));
                         }
                     }
                 }
@@ -697,6 +711,18 @@ mod tests {
             2,
             "a change at the end of a chain shows"
         );
+    }
+
+    #[test]
+    fn a_value_with_many_references_is_read_once() {
+        let mut css = String::from(":root { --color-bg: #fff; --space-a: calc(0px");
+        let mut targets = String::new();
+        for i in 0..5_000 {
+            css.push_str(&format!(" + var(--zz-{i})"));
+            targets.push_str(&format!("--zz-{i}: 1px;"));
+        }
+        let doc = parse_tokens_css(&format!("{css}); {targets} }}"));
+        assert!(entries(&doc)[0].views[0].value.is_ok());
     }
 
     #[test]
