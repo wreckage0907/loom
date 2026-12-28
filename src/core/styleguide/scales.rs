@@ -182,6 +182,15 @@ fn outer_references(text: &str) -> Vec<(&str, Option<&str>)> {
 
 type Value<'a> = Result<&'a str, Broken<'a>>;
 
+/// What is known about the target of a reference.
+enum Found<'a> {
+    Value(Value<'a>),
+    /// It has to be worked out first.
+    Later,
+    /// It needs the token that is being read, so the two are in a loop.
+    Loops,
+}
+
 /// Works out what a value stands for. As in CSS, a fallback applies when its
 /// target is missing or is itself broken, and is not looked at otherwise.
 struct Reader<'a> {
@@ -190,6 +199,10 @@ struct Reader<'a> {
     alias: bool,
     /// The references still to look up, the next one last.
     open: Vec<(&'a str, Option<&'a str>)>,
+    /// The first reference that has no value and no fallback.
+    broken: Option<Broken<'a>>,
+    /// Whether the token is in a loop, which no fallback can mend.
+    loops: bool,
 }
 
 impl<'a> Reader<'a> {
@@ -200,29 +213,50 @@ impl<'a> Reader<'a> {
             value,
             alias: single_call(value).is_some_and(|(name, _)| name.eq_ignore_ascii_case("var")),
             open,
+            broken: None,
+            loops: false,
         }
     }
 
-    /// `look_up` gives the value of another token, or fails with its name when
-    /// that is not known yet. Reading then stops, and goes on from the same
-    /// reference the next time.
+    /// Stops at a target that is not known yet, gives its name, and goes on from
+    /// the same reference the next time. A broken reference does not end the
+    /// reading, because a later one can still close a loop.
     fn read(
         &mut self,
-        mut look_up: impl FnMut(&'a str) -> Result<Value<'a>, &'a str>,
+        mut look_up: impl FnMut(&'a str) -> Found<'a>,
     ) -> Result<Value<'a>, &'a str> {
         while let Some(&(target, fallback)) = self.open.last() {
-            let found = look_up(target)?;
+            let found = match look_up(target) {
+                Found::Later => return Err(target),
+                Found::Loops => {
+                    self.loops = true;
+                    Err(Broken::Loop(target))
+                }
+                Found::Value(value) => value,
+            };
             self.open.pop();
-            match (found, fallback) {
+            match (found, fallback.filter(|_| !self.loops)) {
                 (Err(_), Some(fallback)) if self.alias => *self = Self::new(fallback),
                 (Err(_), Some(fallback)) => self.open.extend(Self::new(fallback).open),
-                (found, _) if self.alias => return Ok(found),
-                (Err(broken), None) => return Ok(Err(broken)),
+                (Err(broken), None) => {
+                    self.broken.get_or_insert(broken);
+                }
+                (Ok(value), _) if self.alias => return Ok(Ok(value)),
                 (Ok(_), _) => {}
             }
         }
-        Ok(Ok(self.value))
+        Ok(self.broken.map_or(Ok(self.value), Err))
     }
+}
+
+/// A token that waits for the ones after it on the path.
+struct Step<'a> {
+    name: &'a str,
+    reader: Reader<'a>,
+    /// The earliest place on the path that a loop through this token reaches.
+    loops_to: Option<usize>,
+    /// How many tokens were in an open loop when this one was reached.
+    looped: usize,
 }
 
 /// One theme's tokens, their values, and which tokens use each of them.
@@ -233,45 +267,58 @@ struct Theme<'a> {
 }
 
 impl<'a> Theme<'a> {
-    /// Work out each token after the ones it turns out to need. This never
-    /// recurses, because a generated file can chain thousands of aliases.
+    /// Work out each token after the ones it turns out to need, and find loops
+    /// the way Tarjan's algorithm does. This never recurses, because a generated
+    /// file can chain thousands of aliases.
     fn new(tokens: Tokens<'a>) -> Self {
         let mut users: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
         let mut values: BTreeMap<&str, Value> = BTreeMap::new();
-        for (&first, token) in &tokens {
-            if values.contains_key(first) {
-                continue;
-            }
-            // Each token on the path waits for the next one. `places` finds a
-            // token on it.
-            let mut path = vec![(first, Reader::new(&token.value))];
-            let mut places = BTreeMap::from([(first, 0)]);
-            while let Some((name, reader)) = path.last_mut() {
-                let name = *name;
-                let found = reader.read(|target| {
+        // The place on the path of each token that is on it. A token that is
+        // done but in a loop with one on the path has the place of that one.
+        let mut places: BTreeMap<&str, usize> = BTreeMap::new();
+        let mut looped: Vec<&str> = Vec::new();
+        let mut path: Vec<Step> = Vec::new();
+        for &first in tokens.keys() {
+            let mut next = Some(first).filter(|name| !values.contains_key(name));
+            loop {
+                if let Some((name, token)) = next.and_then(|name| Some((name, tokens.get(name)?))) {
+                    places.insert(name, path.len());
+                    path.push(Step {
+                        name,
+                        reader: Reader::new(&token.value),
+                        loops_to: None,
+                        looped: looped.len(),
+                    });
+                }
+                let place = path.len().saturating_sub(1);
+                let Some(step) = path.last_mut() else { break };
+                let name = step.name;
+                let loops_to = &mut step.loops_to;
+                let read = step.reader.read(|target| {
                     users.entry(target).or_default().insert(name);
-                    match values.get(target) {
-                        Some(value) => Ok(*value),
-                        None if tokens.contains_key(target) => Err(target),
-                        None => Ok(Err(Broken::Missing(target))),
+                    if let Some(&place) = places.get(target) {
+                        *loops_to = Some(loops_to.map_or(place, |back| back.min(place)));
+                        Found::Loops
+                    } else if let Some(value) = values.get(target) {
+                        Found::Value(*value)
+                    } else if tokens.contains_key(target) {
+                        Found::Later
+                    } else {
+                        Found::Value(Err(Broken::Missing(target)))
                     }
                 });
-                match found {
-                    Ok(value) => {
-                        values.insert(name, value);
+                next = read.err();
+                let Ok(value) = read else { continue };
+                let (back, before) = (step.loops_to, step.looped);
+                path.pop();
+                values.insert(name, back.map_or(value, |_| Err(Broken::Loop(name))));
+                if let Some(back) = back.filter(|back| *back < place) {
+                    places.insert(name, back);
+                    looped.push(name);
+                } else {
+                    places.remove(name);
+                    for name in looped.drain(before..) {
                         places.remove(name);
-                        path.pop();
-                    }
-                    Err(target) => {
-                        if let Some(&start) = places.get(target) {
-                            for (looped, _) in path.drain(start..) {
-                                places.remove(looped);
-                                values.insert(looped, Err(Broken::Loop(looped)));
-                            }
-                        } else if let Some(token) = tokens.get(target) {
-                            places.insert(target, path.len());
-                            path.push((target, Reader::new(&token.value)));
-                        }
                     }
                 }
             }
@@ -711,6 +758,40 @@ mod tests {
             2,
             "a change at the end of a chain shows"
         );
+    }
+
+    #[test]
+    fn a_loop_is_the_tokens_that_need_each_other() {
+        // What Chromium computes for the same tokens. `None` is no value.
+        for (css, expected) in [
+            (
+                "--space-b: calc(var(--gone, var(--lost)) + var(--space-d)); --space-d: var(--space-b, 1px);",
+                [("--space-b", None), ("--space-d", None)].as_slice(),
+            ),
+            (
+                "--space-a: var(--space-b, var(--space-c)); --space-b: var(--space-a, var(--space-c)); --space-c: var(--space-b, 5px);",
+                &[("--space-a", None), ("--space-b", None), ("--space-c", Some("5px"))],
+            ),
+            (
+                "--space-a: calc(var(--space-c) + var(--space-d)); --space-c: var(--space-a); --space-d: var(--space-c, 5px); --space-e: var(--space-d, 2px);",
+                &[("--space-a", None), ("--space-c", None), ("--space-d", None), ("--space-e", Some("2px"))],
+            ),
+            (
+                "--space-a: calc(var(--space-a) + var(--gone, var(--space-b))); --space-b: var(--space-a, 5px);",
+                &[("--space-a", None), ("--space-b", Some("5px"))],
+            ),
+        ] {
+            let doc = parse_tokens_css(&format!(":root {{ {css} }}"));
+            let all = entries(&doc);
+            for (name, value) in expected {
+                let entry = all.iter().find(|entry| entry.name == *name).unwrap();
+                let found = entry.views[0].value;
+                assert_eq!(found.ok(), *value, "{name} in {css}");
+                if value.is_none() {
+                    assert_eq!(found, Err(Broken::Loop(name)));
+                }
+            }
+        }
     }
 
     #[test]
