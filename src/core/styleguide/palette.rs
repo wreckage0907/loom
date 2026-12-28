@@ -1,8 +1,9 @@
 //! Side-by-side color tables for the offline style guide.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
+use super::scales::{classify, follow};
 use super::{esc, Themes};
 use crate::core::normalize::{parse_color_string, Rgba};
 use crate::core::tokens::{CssToken, TokenDocument, TokenTheme};
@@ -32,7 +33,7 @@ fn comment_is_only_usage(text: &str, usage: Option<usize>) -> bool {
     }
 }
 
-type Tokens<'a> = BTreeMap<&'a str, &'a CssToken>;
+pub(super) type Tokens<'a> = BTreeMap<&'a str, &'a CssToken>;
 
 enum Paint<'a> {
     Literal(&'a str, Rgba),
@@ -43,7 +44,7 @@ enum Paint<'a> {
 
 /// The name and arguments of a value that is exactly one function call.
 /// Lists such as `rgba(…) 0 1px 2px` or `var(--a) var(--b)` are not.
-fn single_call(value: &str) -> Option<(&str, &str)> {
+pub(super) fn single_call(value: &str) -> Option<(&str, &str)> {
     let (name, rest) = value.split_once('(')?;
     let args = rest.strip_suffix(')')?;
     let mut depth = 0usize;
@@ -58,27 +59,15 @@ fn single_call(value: &str) -> Option<(&str, &str)> {
 }
 
 // Resolve aliases against the effective theme, including when the alias itself
-// is inherited but its target is overridden. A fallback applies only when its
-// target is undefined: a target that is itself broken stays flagged, although a
-// browser would fall back. Never put a live var() or an arbitrary declaration
-// into the viewer's inline styles.
+// is inherited but its target is overridden. A target that is itself broken
+// stays flagged, although a browser would fall back. Never put a live var() or
+// an arbitrary declaration into the viewer's inline styles.
 fn paint<'a>(token: &'a CssToken, theme: &Tokens<'a>) -> Paint<'a> {
-    let mut value = token.value.as_str();
-    let mut seen = BTreeSet::new();
-    while let Some((_, args)) =
-        single_call(value).filter(|(name, _)| name.eq_ignore_ascii_case("var"))
-    {
-        let (target, fallback) = args
-            .split_once(',')
-            .map_or((args, None), |(target, rest)| (target, Some(rest)));
-        let target = target.trim_ascii();
-        match (theme.get(target), fallback) {
-            (Some(next), _) if seen.insert(target) => value = &next.value,
-            (None, Some(fallback)) => value = fallback.trim_ascii(),
-            _ if names_another_kind(&token.name) => return Paint::NonColor,
-            _ => return Paint::Unresolved,
-        }
-    }
+    let value = match follow(&token.value, theme) {
+        Ok(value) => value,
+        Err(_) if names_another_kind(&token.name) => return Paint::NonColor,
+        Err(_) => return Paint::Unresolved,
+    };
     match parse_color_string(value) {
         // The normalizer is more lenient than a browser, which would drop the
         // declaration and leave an empty chip that looks transparent.
@@ -89,6 +78,14 @@ fn paint<'a>(token: &'a CssToken, theme: &Tokens<'a>) -> Paint<'a> {
     }
 }
 
+/// Whether the Colors section shows this token. A broken alias has no value.
+pub(super) fn is_color(name: &str, value: Option<&str>) -> bool {
+    value.map_or_else(
+        || names_color(name),
+        |value| parse_color_string(value).is_some() || looks_like_color(name, value),
+    )
+}
+
 fn names_color(name: &str) -> bool {
     static_regex!(r"(?i)(?:^|[-_])colou?rs?(?:[-_]|$)").is_match(name)
 }
@@ -96,11 +93,10 @@ fn names_color(name: &str) -> bool {
 /// A broken alias has no value to judge, so its name decides whether it
 /// belongs to a scale that is shown elsewhere.
 fn names_another_kind(name: &str) -> bool {
-    !names_color(name)
-        && static_regex!(
-            r"(?i)(?:^|[-_])(?:spac(?:e|ing)|gap|inset|size|width|height|radius|font|weight|leading|tracking|shadow|elevation|duration|ease|motion|blur|opacity)(?:[-_]|$)"
-        )
-        .is_match(name)
+    let measure = static_regex!(
+        r"(?i)(?:^|[-_])(?:size|width|height|font|weight|tracking|blur|opacity)(?:[-_]|$)"
+    );
+    !names_color(name) && (measure.is_match(name) || classify(name, None).is_some())
 }
 
 /// Color syntax that has no parsed value: a function or keyword that only a
@@ -325,7 +321,7 @@ pub(super) fn render_palette_section(doc: &TokenDocument) -> String {
 
     let count: usize = groups.values().map(Vec::len).sum();
     if count == 0 {
-        return r#"<p class="sg-empty">No color tokens in this system.</p>"#.to_owned();
+        return String::new();
     }
     let mut html = format!(
         r#"<span class="sg-section-note">{count} color tokens · Select a name or value to copy it. Checkerboards show transparency.</span>"#

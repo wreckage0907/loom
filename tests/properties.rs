@@ -274,14 +274,99 @@ proptest! {
             tokens_css: css, token_doc: &doc, check_pass: None, do_rules: &[], dont_rules: &[],
             font_weights: &[], components: None,
         });
-        prop_assert_eq!(html.matches("href=\"#").count(), 6 + usize::from(motion));
-        prop_assert_eq!(html.contains("href=\"#elevation\""), motion);
+        prop_assert_eq!(html.matches("href=\"#").count(), 3 + usize::from(motion));
+        prop_assert_eq!(html.contains("href=\"#motion\""), motion);
         prop_assert_eq!(html.contains("id=\"elevation\""), motion);
         for link in html.split("href=\"#").skip(1) {
             let id = link.split_once('"').unwrap().0;
             let target = format!(" id=\"{id}\"");
             prop_assert_eq!(html.matches(&target).count(), 1);
         }
+    }
+
+    /// Every link in the guide has one target, no two elements share an ID, and
+    /// every section in the sidebar has something to show.
+    #[test]
+    fn guide_destinations_are_unique_and_present(
+        tokens in prop::collection::vec((0usize..16, "[A-Za-z0-9é]{0,4}", 0usize..14, any::<bool>()), 0..24),
+    ) {
+        let prefixes = [
+            "space", "gap", "radius", "shadow", "elevation", "screen", "bp", "font", "type",
+            "text", "font-size", "line-height", "font-weight", "duration", "ease", "color",
+        ];
+        let values = [
+            "4px", "1.5rem", "768px", "0", "5vw", "400", "none", "Inter, serif", "#123",
+            "0 1px 2px #000", "120ms", "var(--space-a)", "var(--gone)", "calc(var(--gap) * 2)",
+        ];
+        let (mut light, mut dark) = (String::new(), String::new());
+        for (prefix, name, value, in_dark) in &tokens {
+            let sheet = if *in_dark { &mut dark } else { &mut light };
+            sheet.push_str(&format!("--{}-{name}: {};", prefixes[*prefix], values[*value]));
+        }
+        let css = format!(":root {{{light}}} .dark {{{dark}}}");
+        let html = render_style_guide(&StyleGuideInput {
+            slug: "demo", name: "Demo", description: None, provenance: "",
+            tokens_css: &css, token_doc: &parse_tokens_css(&css), check_pass: None,
+            do_rules: &[], dont_rules: &[], font_weights: &[], components: None,
+        });
+        let body = html.split_once("<body>").unwrap().1;
+        let ids: Vec<&str> = body
+            .split(" id=\"")
+            .skip(1)
+            .map(|rest| rest.split_once('"').unwrap().0)
+            .collect();
+        let unique: std::collections::BTreeSet<&&str> = ids.iter().collect();
+        prop_assert_eq!(unique.len(), ids.len(), "{:?}", ids);
+        let mut last = 0;
+        for link in body.split("<a href=\"#").skip(1) {
+            let id = link.split_once('"').unwrap().0;
+            let at = body.find(&format!("<section class=\"sg-section\" id=\"{id}\""));
+            if let Some(at) = at {
+                prop_assert!(at > last || id == "rules");
+                last = at;
+                let section = body[at..].split_once("</section>").unwrap().0;
+                let own = ["overview", "components", "rules"].contains(&id);
+                prop_assert!(own || section.contains(" id=\"token--") || section.contains(" id=\"color--"));
+            }
+            prop_assert!(ids.contains(&id), "{}", id);
+        }
+    }
+
+    /// The guide and the checker agree on which names are breakpoints, and the
+    /// same length under a spacing name stays in Spacing.
+    #[test]
+    fn breakpoints_are_named_not_guessed_from_their_length(
+        widths in prop::collection::btree_set(320u32..2000, 1..6),
+        prefix in prop::sample::select(&["screen", "breakpoint", "bp"][..]),
+        rem in any::<bool>(),
+    ) {
+        let mut css = String::from(":root {");
+        for (i, width) in widths.iter().rev().enumerate() {
+            let value = if rem { format!("{}rem", f64::from(*width) / 16.0) } else { format!("{width}px") };
+            css.push_str(&format!("--{prefix}-{i}: {value}; --space-{i}: {width}px;"));
+        }
+        css.push('}');
+        let html = render_style_guide(&StyleGuideInput {
+            slug: "demo", name: "Demo", description: None, provenance: "",
+            tokens_css: &css, token_doc: &parse_tokens_css(&css), check_pass: None,
+            do_rules: &[], dont_rules: &[], font_weights: &[], components: None,
+        });
+        let section = |id: &str| -> Vec<String> {
+            let (_, rest) = html.split_once(&format!("<section class=\"sg-section\" id=\"{id}\"")).unwrap();
+            let body = rest.split_once("</section>").unwrap().0;
+            body.split(" id=\"token").skip(1).map(|t| t.split_once('"').unwrap().0.to_owned()).collect()
+        };
+        let narrowest_first = |prefix: &str| -> Vec<String> {
+            (0..widths.len()).rev().map(|i| format!("--{prefix}-{i}")).collect()
+        };
+        prop_assert_eq!(section("breakpoints"), narrowest_first(prefix));
+        prop_assert_eq!(section("spacing"), narrowest_first("space"));
+
+        let width = widths.first().unwrap();
+        let page = format!("<style>@media (min-width: {}px) {{ a {{ color: red }} }}</style>", width + 1);
+        let report = check_artifact_strict(&page, &css);
+        let fix = &report.violations.iter().find(|v| v.prop == "@media").unwrap().fix;
+        prop_assert!(fix.contains(&format!("--{prefix}-")) && !fix.contains("--space-"), "{}", fix);
     }
 
     /// Harvest JSON comes back the same however many times a browser tool

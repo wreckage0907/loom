@@ -412,7 +412,16 @@ fn regenerate_replaces_cached_guide_with_offline_sections() {
     assert!(html.contains("Offline snapshot"));
     assert!(html.contains("<dd>Light only</dd>"));
     assert!(html.contains("aria-label=\"Search the guide\""));
-    assert!(!html.contains("href=\"#elevation\""));
+    for (id, present) in [
+        ("typography", true),
+        ("spacing", true),
+        ("radius", true),
+        ("shadows", false),
+        ("breakpoints", false),
+        ("motion", false),
+    ] {
+        assert_eq!(html.contains(&format!("href=\"#{id}\"")), present, "{id}");
+    }
     assert!(!html.contains("id=\"elevation\""));
     let report = ws.success_json(&[
         "check",
@@ -445,6 +454,64 @@ fn regenerate_compares_colors_by_name_and_preserves_raw_values() {
     assert!(html.contains(r#"data-copy="var(--ink)""#));
     assert!(html.contains(r#"data-copy="color(display-p3 1 .15 .6)""#));
     assert!(!html.contains("No dark theme"));
+    ws.run(&[
+        "check",
+        guide.to_str().unwrap(),
+        "--strict",
+        "--system",
+        "demo",
+    ])
+    .assert()
+    .success();
+}
+
+#[test]
+fn regenerate_gives_each_scale_its_own_section() {
+    let ws = Workspace::new();
+    ws.init("demo");
+    let system = ws.system_dir("demo");
+    let guide = system.join("style-guide.html");
+    fs::write(
+        system.join("tokens.css"),
+        include_str!("fixtures/guide-scales.css"),
+    )
+    .unwrap();
+    let opened = ws.success_json(&["open", "demo", "--regenerate", "--no-open", "--json"]);
+    assert_eq!(opened["check_pass"], true);
+    let html = read(&guide);
+    let links: Vec<&str> = html
+        .split_once("<div class=\"sg-links\">")
+        .unwrap()
+        .1
+        .split_once("</div>")
+        .unwrap()
+        .0
+        .split("href=\"#")
+        .skip(1)
+        .map(|link| link.split_once('"').unwrap().0)
+        .collect();
+    assert_eq!(
+        links,
+        [
+            "overview",
+            "palette",
+            "typography",
+            "spacing",
+            "radius",
+            "shadows",
+            "breakpoints",
+            "motion",
+            "components",
+            "rules"
+        ]
+    );
+    assert!(html.contains("id=\"elevation\""), "old links still work");
+    for copied in ["40rem", "--screen-sm", "768px", "--space-page"] {
+        assert!(
+            html.contains(&format!("data-copy=\"{copied}\"")),
+            "{copied}"
+        );
+    }
     ws.run(&[
         "check",
         guide.to_str().unwrap(),
@@ -1005,7 +1072,9 @@ fn recipe_roots_and_specimen_ids_stay_local_to_the_guide_preview() {
     assert!(guide.contains(specimen));
     assert!(guide.contains(r##"href="#rules""##));
     assert!(guide.contains(":scope > #components > .sg-comp"));
-    assert!(guide.contains("sections.find(section => section.id === id)"));
+    assert!(guide.contains(
+        "sections.find(section => section.id === id || section.firstElementChild.id === id)"
+    ));
     assert!(guide.contains(".sg-box { --demo-action: var(--color-primary); }"));
     assert_eq!(
         read(ws.system_dir("demo").join("components/button.css")),

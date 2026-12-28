@@ -872,6 +872,20 @@ fn merged_light_and_dark_style_guide_is_strict_clean() {
 }
 
 #[test]
+fn scale_sections_are_strict_clean_for_sparse_rich_and_dark_only_systems() {
+    for css in [
+        ":root { --ink: #222; }",
+        ":root { --screen-md: 768px; --space-192: 768px; }",
+        include_str!("fixtures/guide-scales.css"),
+        "[data-theme=\"dark\"] { --color-bg: #101010; --type-body: 16px; --shadow-1: 0 4px 12px #000; --space-2: 8px; }",
+        "@media (prefers-color-scheme: dark) { :root { --shadow-1: 0 4px 12px #000; --space-2: 7px; } } :root { --shadow-1: none; --space-2: 8px; }",
+    ] {
+        let html = guide_html("s", "S", "", css, &parse_tokens_css(css), &[], &[], &[]);
+        assert_strict_clean(css, &check_artifact_strict(&html, css));
+    }
+}
+
+#[test]
 fn gallery_scopes_isolate_three_systems_and_stay_strict_clean() {
     let harvest_css = render_tokens_css(&build_tokens(&harvest_fixture()));
     let harvest_doc = parse_tokens_css(&harvest_css);
