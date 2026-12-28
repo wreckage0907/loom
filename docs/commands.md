@@ -27,7 +27,7 @@ Global flag: `--json`. Per-command help: `loom <command> --help`.
 
 `loom open <slug>` reuses the cached `style-guide.html` when it is current. To refresh the layout after upgrading, run `loom open <slug> --regenerate --no-open` and reload the file. Omit `--no-open` to launch it immediately.
 
-The guide opens on Overview. Search for section names or color tokens in the sidebar or the **Sections** menu on small screens. Local links such as `#palette` (Colors), `#spacing`, `#elevation` (when present), `#color--color-text` (when the system defines `--color-text`) and `#component-button` (when the system has a button recipe) survive a reload. An unknown link opens Overview.
+The guide opens on Overview. Search for section names, components or tokens in the sidebar or the **Sections** menu on small screens. Local links survive a reload: `#palette` (Colors), `#typography`, `#spacing`, `#radius`, `#shadows`, `#breakpoints`, `#motion`, `#components` and `#rules` open a section, `#color--color-text` a color, `#token--space-4` any other token and `#component-button` a recipe. The older `#elevation` opens Shadows, or Motion in a system without shadows. A link to something the system does not have opens Overview.
 
 ## New project: extract → gallery → use
 
