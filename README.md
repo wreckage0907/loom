@@ -66,7 +66,7 @@ loom extract https://stripe.com --slug ref      # a live site; add --dark to mer
   <img src="docs/images/style-guide.png" alt="Style guide Overview with search, source, themes, check result and conventions" width="88%">
 </p>
 
-A system can also ship **component recipes**: HTML and CSS copied from your component library, built only from its tokens. Every new artboard starts with them, so a button is reused instead of redrawn.
+A system can also ship **component recipes**: HTML and CSS copied from your component library, built only from its tokens. Every new artboard starts with them, so a button is reused instead of redrawn. **Page recipes** do the same for whole layouts: a shell, a header, a list, a form, an empty state. `loom init` ships a set to start from.
 
 <p align="center">
   <img src="docs/images/components-light.png" alt="Component recipes previewed in the light theme" width="49%">
@@ -92,7 +92,7 @@ loom new artboard tasks --title "Tasks, three screens"
 The scaffold already holds the tokens, the recipes and a legend. The agent fills in the frames:
 
 <p align="center">
-  <img src="docs/images/artboard.png" alt="Three phone screens of a to-do app: Today, a task's detail, and an empty Upcoming list" width="100%">
+  <img src="docs/images/artboard.png" alt="Three phone screens of a to-do app: Today, a form to edit a task in the dark theme, and an empty Upcoming list" width="100%">
 </p>
 
 <p align="center"><sub>The <a href="skills/loom/examples/tasks-artboard.html">example artboard</a> that ships with the skill, built on <code>loom init</code>'s starter system.</sub></p>

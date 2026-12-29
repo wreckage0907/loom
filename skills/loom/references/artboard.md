@@ -1,6 +1,6 @@
 # Artboards
 
-An artboard shows an app's screens as phone or desktop frames on a neutral canvas, built from **one** system's tokens and gated against it. `examples/tasks-artboard.html` is a complete one to copy structure from: three screens of a to-do app on the starter system `loom init` writes, with hairline gaps declared and echoed in the legend.
+An artboard shows an app's screens as phone or desktop frames on a neutral canvas, built from **one** system's tokens and gated against it. `examples/tasks-artboard.html` is a complete one to copy structure from: a to-do app on the starter system `loom init` writes, built from its page recipes. It has three phone screens and one desktop screen, and declares the one part that has no recipe.
 
 ## Before the first frame
 
@@ -16,7 +16,8 @@ loom new artboard checkout --system penny --title "Checkout · current" --json
 
 The scaffold already holds everything the gate needs: the system's tokens, the component recipe CSS, the chrome gap manifest, phone and desktop shells, a source-mapping line and a legend. Fill the frames at the returned `path`.
 
-- **Build from the recipes.** When the index (`loom context --json`) lists a button, input, menu or dialog, copy its markup from `loom component <name> --html` and keep its classes. Hand-roll a part only when no recipe fits, and say so in the legend.
+- **Start each screen from a page recipe.** The index (`loom context --json`) lists them under `pages`. Copy the shell from `loom component <name> --html`, then put the header and a list, form or empty state inside it. Don't invent page margins, widths or headers. If the system has no page recipe, or none fits, build the layout from its tokens, mark it `/* gap: no page recipe for … */` and say so in the legend.
+- **Fill it with components.** When the index lists a button, input, menu or dialog, copy its markup from `loom component <name> --html` and keep its classes. Hand-roll a part only when no recipe fits, and say so in the legend.
 - **Tokens only.** Take names from the index and values from `loom context --tokens <group> --json`. Every colour, size, space, radius and shadow is `var(--token)`, an alpha blend of a token, or a `/* gap: why */` value echoed in the legend. Don't swap in another system's palette.
 - **Faithful when capturing.** Use the real labels, real formatting rules and internally consistent sample data: totals equal the rows, and locale grouping is the same everywhere.
 - Gate the page with `loom check artboard/checkout --json` until it exits `0`.
@@ -25,8 +26,8 @@ The scaffold already holds everything the gate needs: the system's tokens, the c
 
 - **Chrome stays separate.** The canvas around the frames uses loom's neutral dark chrome, which is declared in the gap manifest. Nobody should mistake it for the system.
 - **Frames:** one `<section class="frame">` per screen or variant. The label bar reads `NN · Screen · route · theme`, with a source-mapping line beneath it (`app/checkout/page.tsx · CartSummary · PayButton`).
-- **Shells:** phone frames are 390×844 with an inner `.screen` that scrolls and a bottom nav pinned inside the shell. Desktop frames are 1280×800.
-- **Themes:** scope token sets per frame (`.phone.dark`, `.phone.light`) to show both side by side.
+- **Shells:** `.phone` is 390×844 and `.desktop` is 1280×800. Each holds a `.screen` that scrolls and has no padding of its own, so the page recipe decides the margins.
+- **Themes:** put the system's dark selector on a frame (`class="phone dark"` for `.dark`, `data-theme="dark"` for `[data-theme="dark"]`) to show both themes on one board.
 - **Groups:** when a board compares parts rather than screens, give each group the same dashed border and a plain title above it. This idea comes from ibelick's `component-canvas`.
 - **Legend:** list the tokens in play with their roles, the deliberate decisions worth keeping, and every gap invention.
 

@@ -6,7 +6,7 @@ use serde::Serialize;
 use serde_json::json;
 
 use crate::config::{merge_for_system, SystemConfig};
-use crate::core::components::first_sentence;
+use crate::core::components::{first_sentence, ComponentSet, Level};
 use crate::core::styleguide::RuleDisplay;
 use crate::core::token_index::{compact, GroupValues, TokenGroup, TokenIndex};
 use crate::core::tokens::token_doc_to_json;
@@ -47,6 +47,9 @@ struct IndexOutput<'a> {
     system_dir: String,
     rules: Rules,
     tokens: Tokens<'a>,
+    /// Page layouts. A screen starts from one of them.
+    pages: Vec<Recipe<'a>>,
+    /// The parts that go inside a page.
     components: Vec<Recipe<'a>>,
     commands: Commands,
 }
@@ -82,6 +85,20 @@ struct Recipe<'a> {
     root: Option<&'a str>,
     /// First sentence of the summary: when to use it.
     rule: &'a str,
+}
+
+impl<'a> Recipe<'a> {
+    fn at(level: Level, recipes: Option<&'a ComponentSet>) -> Vec<Self> {
+        recipes
+            .into_iter()
+            .flat_map(|set| set.at(level))
+            .map(|recipe| Self {
+                name: &recipe.spec.name,
+                root: recipe.spec.root.as_deref(),
+                rule: first_sentence(&recipe.spec.summary),
+            })
+            .collect()
+    }
 }
 
 /// The commands that fetch the rest. They name the system, so they work from
@@ -153,15 +170,8 @@ fn index(store: &LoomStore, slug: &str, cfg: &SystemConfig, json: bool) -> Resul
                 })
                 .collect(),
         },
-        components: recipes
-            .iter()
-            .flat_map(|set| &set.components)
-            .map(|component| Recipe {
-                name: &component.spec.name,
-                root: component.spec.root.as_deref(),
-                rule: first_sentence(&component.spec.summary),
-            })
-            .collect(),
+        pages: Recipe::at(Level::Page, recipes.as_ref()),
+        components: Recipe::at(Level::Component, recipes.as_ref()),
         commands: Commands::new(slug),
     };
     if json {
@@ -193,12 +203,14 @@ fn print_index(out: &IndexOutput<'_>) {
         println!("- {} ({}): {names}", group.group, group.count);
     }
 
-    println!("## Components ({})", out.components.len());
-    if out.components.is_empty() {
-        println!("- none — tokens only");
-    }
-    for recipe in &out.components {
-        println!("{}", recipe_line(recipe.name, recipe.root, recipe.rule));
+    for (title, recipes) in [("Pages", &out.pages), ("Components", &out.components)] {
+        println!("## {title} ({})", recipes.len());
+        if recipes.is_empty() {
+            println!("- none");
+        }
+        for recipe in recipes {
+            println!("{}", recipe_line(recipe.name, recipe.root, recipe.rule));
+        }
     }
 
     println!("## Next");

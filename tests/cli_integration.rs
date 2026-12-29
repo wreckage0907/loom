@@ -63,6 +63,12 @@ impl Workspace {
         self.run(&["init", slug]).assert().success();
     }
 
+    /// A system with no recipes, as after an extract from a live site.
+    fn init_tokens_only(&self, slug: &str) {
+        self.init(slug);
+        fs::remove_dir_all(self.system_dir(slug).join("components")).expect("starter recipes");
+    }
+
     fn bind(&self, slug: &str) {
         self.run(&["use", slug]).assert().success();
     }
@@ -300,7 +306,7 @@ fn context_is_a_short_index_that_reaches_every_token_and_recipe() {
 #[test]
 fn context_tokens_returns_each_value_once_from_the_current_css() {
     let ws = Workspace::new();
-    ws.init("demo");
+    ws.init_tokens_only("demo");
     // tokens.json still holds the starter tokens, so it must not be the source.
     fs::write(
         ws.system_dir("demo").join("tokens.css"),
@@ -313,6 +319,7 @@ fn context_tokens_returns_each_value_once_from_the_current_css() {
     let index = ws.success_json(&["context", "demo", "--json"]);
     assert_eq!(index["tokens"]["count"], 3);
     assert_eq!(index["tokens"]["darkOverrides"], 1);
+    assert_eq!(index["pages"], serde_json::json!([]), "tokens only");
     assert_eq!(index["components"], serde_json::json!([]), "tokens only");
 
     let wanted = "spacing, color-surface,spacing";
@@ -686,14 +693,14 @@ fn regenerate_replaces_cached_guide_with_offline_sections() {
     assert!(!html.contains("Old guide"));
     assert!(html.contains("Travel &amp; &lt;maps&gt;"));
     assert!(html.contains("Offline snapshot"));
-    assert!(html.contains("<dd>Light only</dd>"));
+    assert!(html.contains("<dd>Light and dark</dd>"));
     assert!(html.contains("aria-label=\"Search the guide\""));
     for (id, present) in [
         ("typography", true),
         ("spacing", true),
         ("radius", true),
         ("shadows", false),
-        ("breakpoints", false),
+        ("breakpoints", true),
         ("motion", false),
     ] {
         assert_eq!(html.contains(&format!("href=\"#{id}\"")), present, "{id}");
@@ -713,9 +720,11 @@ fn regenerate_replaces_cached_guide_with_offline_sections() {
 #[test]
 fn regenerate_compares_colors_by_name_and_preserves_raw_values() {
     let ws = Workspace::new();
-    ws.init("demo");
+    ws.init_tokens_only("demo");
     let system = ws.system_dir("demo");
     let guide = system.join("style-guide.html");
+    fs::write(system.join("tokens.css"), ":root { --ink: #123456; }").unwrap();
+    ws.success_json(&["open", "demo", "--regenerate", "--no-open", "--json"]);
     assert!(read(&guide).contains("No dark theme"));
     fs::write(
         system.join("tokens.css"),
@@ -744,7 +753,7 @@ fn regenerate_compares_colors_by_name_and_preserves_raw_values() {
 #[test]
 fn regenerate_gives_each_scale_its_own_section() {
     let ws = Workspace::new();
-    ws.init("demo");
+    ws.init_tokens_only("demo");
     let system = ws.system_dir("demo");
     let guide = system.join("style-guide.html");
     fs::write(
@@ -1045,8 +1054,38 @@ fn rename_token_updates_css_and_json() {
     assert!(!css.contains("--color-primary:"), "{css}");
     let json = read(ws.system_dir("demo").join("tokens.json"));
     assert!(json.contains("--color-brand"), "{json}");
-    assert!(!json.contains("--color-primary"), "{json}");
+    assert!(!json.contains("--color-primary\""), "{json}");
     assert!(ws.system_dir("demo").join("style-guide.html").is_file());
+}
+
+#[test]
+fn rename_token_updates_the_recipes_that_use_it() {
+    let ws = Workspace::new();
+    ws.init("demo");
+    let dir = ws.system_dir("demo").join("components");
+    let before = read(dir.join("list.html"));
+    for (old, new) in [("--color-primary", "--brand"), ("--color-bg", "--page")] {
+        ws.run(&["rename", old, new, "--system", "demo"])
+            .assert()
+            .success();
+    }
+
+    let button = read(dir.join("button.css"));
+    assert!(button.contains("background: var(--brand);"), "{button}");
+    assert!(!button.contains("var(--color-primary)"), "{button}");
+    assert!(
+        button.contains("var(--color-primary-text)"),
+        "a longer name is another token"
+    );
+    let manifest = read(dir.join("components.yaml"));
+    assert!(manifest.contains("canvas: --page\n"), "{manifest}");
+    assert!(manifest.starts_with("# Recipes of"), "comments stay");
+    assert_eq!(read(dir.join("list.html")), before);
+
+    let show = ws.success_json(&["show", "demo", "--json"]);
+    for recipe in show["components"].as_array().unwrap() {
+        assert_eq!(recipe["ok"], true, "{recipe}");
+    }
 }
 
 #[test]
@@ -1272,7 +1311,7 @@ fn component_lists_prints_and_bundles_recipes() {
 #[test]
 fn component_errors_follow_the_exit_code_contract() {
     let ws = Workspace::new();
-    ws.init("bare");
+    ws.init_tokens_only("bare");
     // a system with no recipes lists none, but asking for one is not-found
     let listed = ws.success_json(&["component", "--system", "bare", "--json"]);
     assert!(listed["components"].as_array().unwrap().is_empty());
@@ -1284,7 +1323,7 @@ fn component_errors_follow_the_exit_code_contract() {
         .code(3);
 
     // invalid manifest → config error (2)
-    ws.init("broken");
+    ws.init_tokens_only("broken");
     write_components(
         &ws,
         "broken",
@@ -1312,6 +1351,24 @@ fn component_errors_follow_the_exit_code_contract() {
         .assert()
         .code(2);
 
+    // a level that does not exist → config error (2) that names the real ones
+    write_components(
+        &ws,
+        "broken",
+        "version: 1\ncomponents:\n  - name: home\n    level: screen\n    title: Home\n    summary: x\n",
+        &[],
+    );
+    let assert = ws
+        .run(&["component", "--system", "broken", "--json"])
+        .assert()
+        .code(2);
+    let err = parse_json(&assert.get_output().stdout);
+    let message = err["error"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("`component`") && message.contains("`page`"),
+        "{message}"
+    );
+
     // manifest entry without its files → config error (2)
     write_components(
         &ws,
@@ -1328,6 +1385,87 @@ fn component_errors_follow_the_exit_code_contract() {
         .as_str()
         .unwrap()
         .contains("button.css"));
+}
+
+fn recipe_names(list: &Value) -> Vec<&str> {
+    list.as_array()
+        .expect("a list of recipes")
+        .iter()
+        .map(|recipe| recipe["name"].as_str().expect("name"))
+        .collect()
+}
+
+const STARTER_PAGES: [&str; 5] = ["page-shell", "page-header", "list", "form", "empty-state"];
+
+#[test]
+fn page_recipes_are_listed_apart_from_components() {
+    let ws = Workspace::new();
+    ws.init("demo");
+
+    let index = ws.success_json(&["context", "demo", "--json"]);
+    assert_eq!(recipe_names(&index["pages"]), STARTER_PAGES);
+    assert_eq!(recipe_names(&index["components"]), ["button", "text-field"]);
+    assert_eq!(
+        index["pages"][0],
+        serde_json::json!({
+            "name": "page-shell",
+            "root": "ui-shell",
+            "rule": "Start every screen here: navigation and one main column."
+        })
+    );
+    let human = ws.run(&["context", "demo"]).assert().success();
+    let human = String::from_utf8_lossy(&human.get_output().stdout).to_string();
+    let pages = human.find("## Pages (5)").expect("pages");
+    assert!(pages < human.find("## Components (2)").expect("components"));
+
+    let full = ws.success_json(&["context", "demo", "--full", "--json"]);
+    let listed = ws.success_json(&["component", "--system", "demo", "--json"]);
+    for recipes in [&full["components"], &listed["components"]] {
+        for recipe in recipes.as_array().unwrap() {
+            let page = STARTER_PAGES.contains(&recipe["name"].as_str().unwrap());
+            assert_eq!(recipe["level"], if page { "page" } else { "component" });
+        }
+    }
+    let human = ws
+        .run(&["component", "--system", "demo"])
+        .assert()
+        .success();
+    let human = String::from_utf8_lossy(&human.get_output().stdout).to_string();
+    assert!(human.contains("pages · demo · 5\n  page-shell "), "{human}");
+    assert!(
+        human.contains("components · demo · 2\n  button "),
+        "{human}"
+    );
+}
+
+#[test]
+fn starter_pages_pass_the_strict_gate_in_both_themes_at_both_widths() {
+    let ws = Workspace::new();
+    ws.init("demo");
+    let created = ws.success_json(&["new", "artboard", "pages", "--system", "demo", "--json"]);
+    let path = created["path"].as_str().unwrap();
+    let mut frames = String::new();
+    for page in STARTER_PAGES {
+        let recipe = ws.success_json(&["component", page, "--system", "demo", "--json"]);
+        for frame in ["phone", "phone dark", "desktop", "desktop dark"] {
+            let html = recipe["html"].as_str().unwrap();
+            frames.push_str(&format!(
+                "<div class=\"{frame}\"><div class=\"screen\">{html}</div></div>\n"
+            ));
+        }
+    }
+    let board = read(path);
+    assert!(board.contains(".desktop { width: 1280px;"), "{board}");
+    fs::write(path, board.replace("<footer", &format!("{frames}<footer"))).unwrap();
+    let report = ws.success_json(&["check", "artboard/pages", "--strict", "--json"]);
+    assert_eq!(report["ok"], true);
+    assert_eq!(report["violations"], serde_json::json!([]));
+
+    let index = ws.success_json(&["show", "demo", "--json"]);
+    assert_eq!(index["components"].as_array().unwrap().len(), 7);
+    for recipe in index["components"].as_array().unwrap() {
+        assert_eq!(recipe["ok"], true, "{recipe}");
+    }
 }
 
 #[test]

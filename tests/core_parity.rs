@@ -18,9 +18,10 @@
 
 use loom::core::aggregate::{build_tokens, AggregatedTokens, Harvest};
 use loom::core::code_extract::{extract_from_files, render_extracted_tokens_css};
-use loom::core::components::{Component, ComponentManifest, ComponentSet, ComponentSpec};
+use loom::core::components::{Component, ComponentManifest, ComponentSet, ComponentSpec, Level};
 use loom::core::conformance::{check_artifact_strict, CheckReport};
 use loom::core::gallery::{render_gallery, GalleryCandidate};
+use loom::core::normalize::{parse_color_string, Rgba};
 use loom::core::styleguide::{render_artboard, render_style_guide, RuleDisplay, StyleGuideInput};
 use loom::core::tokens::{
     merge_dark_tokens_css, parse_tokens_css, render_tokens_css, render_tokens_json, TokenDocument,
@@ -376,6 +377,7 @@ fn penny_style_guide_and_artboard_are_strict_clean() {
 fn recipe_guide(css: &str, with_recipes: bool) -> String {
     let button = ComponentSpec {
         name: "button".into(),
+        level: Level::Component,
         title: "Button".into(),
         summary: "Use one primary action per view.".into(),
         source: Some("src/Button.vue".into()),
@@ -544,6 +546,118 @@ fn preview_themes_are_labeled_by_what_the_system_defines() {
             );
         }
     }
+}
+
+/// The example that ships with the skill shows the starter system, so it has to
+/// change with it.
+#[test]
+fn the_example_artboard_uses_the_current_starter() {
+    let board = include_str!("../skills/loom/examples/tasks-artboard.html");
+    let tokens = include_str!("../templates/starter/tokens.css");
+    assert_strict_clean("example artboard", &check_artifact_strict(board, tokens));
+    assert!(board.contains(tokens), "rebuild the example's tokens");
+
+    let starter = concat!(env!("CARGO_MANIFEST_DIR"), "/templates/starter/components");
+    let mut recipes = 0;
+    for entry in std::fs::read_dir(starter).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|extension| extension == "css") {
+            let css = std::fs::read_to_string(&path).unwrap();
+            assert!(board.contains(css.trim_end()), "{}", path.display());
+            recipes += 1;
+        }
+    }
+    assert_eq!(recipes, 7);
+    for frame in ["phone", "phone dark", "desktop"] {
+        assert!(
+            board.contains(&format!("<div class=\"{frame}\">")),
+            "{frame}"
+        );
+    }
+}
+
+#[test]
+fn starter_text_is_readable_in_both_themes() {
+    let doc = parse_tokens_css(include_str!("../templates/starter/tokens.css"));
+    let luminance = |color: Rgba| {
+        let [r, g, b] = [color.r, color.g, color.b].map(|channel| {
+            let c = f64::from(channel) / 255.0;
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        });
+        0.2126 * r + 0.7152 * g + 0.0722 * b
+    };
+    for (theme, tokens) in [("light", &doc.light), ("dark", &doc.dark)] {
+        let color = |name: &str| {
+            let name = format!("--color-{name}");
+            let token = tokens.iter().find(|token| token.name == name);
+            let token = token.unwrap_or_else(|| panic!("no {theme} {name}"));
+            luminance(parse_color_string(&token.value).expect("a color"))
+        };
+        for (text, behind) in [
+            ("text", "bg"),
+            ("text", "surface"),
+            ("muted", "bg"),
+            ("muted", "surface"),
+            ("primary", "surface"),
+            ("primary-text", "primary"),
+        ] {
+            let (a, b) = (color(text), color(behind));
+            let contrast = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+            assert!(contrast >= 4.5, "{theme} {text} on {behind}: {contrast:.2}");
+        }
+    }
+}
+
+#[test]
+fn a_page_recipe_gets_the_full_width_and_says_what_it_is() {
+    let guide = |level| {
+        let spec = ComponentSpec {
+            name: "shell".into(),
+            level,
+            title: "Shell".into(),
+            summary: "Start here.".into(),
+            ..Default::default()
+        };
+        let set = ComponentSet {
+            manifest: ComponentManifest {
+                version: 1,
+                prefix: None,
+                canvas: None,
+                source: None,
+                components: vec![spec.clone()],
+            },
+            components: vec![Component {
+                spec,
+                css: String::new(),
+                html: "<p>Shell</p>".into(),
+            }],
+        };
+        let html = render_style_guide(&StyleGuideInput {
+            slug: "demo",
+            name: "Demo",
+            description: None,
+            provenance: "",
+            tokens_css: LIGHT,
+            token_doc: &parse_tokens_css(LIGHT),
+            check_pass: None,
+            do_rules: &[],
+            dont_rules: &[],
+            font_weights: &[],
+            components: Some(&set),
+        });
+        assert_strict_clean("page recipe", &check_artifact_strict(&html, LIGHT));
+        components_section(&html).to_string()
+    };
+    let page = guide(Level::Page);
+    assert!(page.contains("<article class=\"sg-comp sg-comp-page\" id=\"component-shell\""));
+    assert!(page.contains("<span class=\"sg-meta\">Page</span>"));
+    let part = guide(Level::Component);
+    assert!(part.contains("<article class=\"sg-comp\" id=\"component-shell\""));
+    assert!(!part.contains(">Page<"));
 }
 
 #[test]

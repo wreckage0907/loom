@@ -1,0 +1,2 @@
+# Embedded in the binary, so every platform has to build the same bytes.
+templates/** text eol=lf

@@ -8,9 +8,10 @@
      The style block holds, in order: the chrome gap manifest, the system's
      tokens.css verbatim, its component recipe CSS (`loom component --css`),
      then the artboard chrome.
-     Rule: inside the frames use ONLY var(--token) values from the system,
-     and reuse the component recipes (`loom component <name>` prints the
-     markup) instead of rebuilding buttons, inputs, menus by hand.
+     Rule: inside the frames use ONLY var(--token) values from the system.
+     Start each screen from a page recipe and fill it with component recipes
+     (`loom component <name>` prints the markup) instead of rebuilding
+     layouts, buttons, inputs, menus by hand.
 -->
 <style>
 __GAP_MANIFEST__
@@ -27,7 +28,7 @@ __COMPONENTS__
 html { -webkit-text-size-adjust: 100% }
 body { margin: 0; background: #0f1115; color: #d7dae0;
   font-family: system-ui, sans-serif; font-size: 16px; line-height: 1.5 }
-.canvas { max-width: 1280px; margin: 0 auto; padding: 24px }
+.canvas { max-width: 1328px; margin: 0 auto; padding: 24px }
 header h1 { font-size: 20px; color: #d7dae0; margin: 0 0 4px;
   font-weight: 700; letter-spacing: -0.01em }
 .meta { font-family: ui-monospace, monospace; font-size: 12px;
@@ -37,10 +38,11 @@ header h1 { font-size: 20px; color: #d7dae0; margin: 0 0 4px;
   color: #8b93a7; margin-bottom: 8px }
 .srcmap { font-family: ui-monospace, monospace; font-size: 12px;
   color: #8b93a7; margin-top: 8px; overflow-wrap: anywhere }
-.phone { width: 390px; height: 844px; max-width: 100%; border-radius: 24px;
+.phone, .desktop { width: 390px; height: 844px; max-width: 100%; border-radius: 24px;
   border: 1px solid #23262e; overflow: hidden; position: relative;
   background: #ffffff; margin: 0 auto }
-.screen { height: 100%; overflow-y: auto; padding: 16px }
+.desktop { width: 1280px; height: 800px; border-radius: 12px }
+.screen { height: 100%; overflow-y: auto }
 .legend { border-top: 1px solid #23262e; margin-top: 16px;
   padding-top: 16px; font-size: 12px; color: #8b93a7 }
 .legend strong { color: #d7dae0 }
@@ -65,11 +67,15 @@ header h1 { font-size: 20px; color: #d7dae0; margin: 0 0 4px;
 <section class="frame">
   <div class="flabel">01 · Screen name · route</div>
   <div class="phone"><div class="screen">
-    <!-- Fill the screen here. Every color/size/space must be a var(--…)
-         from the tokens above. If the system is silent, use a value and
-         attach a gap comment directly to that declaration (the `.frame`
-         rule in the style block shows a real, attached example), then
-         list the exact value in the visible legend below. -->
+    <!-- Fill the screen here, starting from a page recipe. The screen has
+         no padding of its own. For a wide screen use class="desktop"
+         instead of "phone". For the dark theme, put the system's dark
+         selector on the frame: class="phone dark" or data-theme="dark".
+         Every color/size/space must be a var(--…) from the tokens above.
+         If the system is silent, use a value and attach a gap comment
+         directly to that declaration (the `.frame` rule in the style block
+         shows a real, attached example), then list the exact value in the
+         visible legend below. -->
   </div></div>
   <div class="srcmap">source mapping: component · file · route</div>
 </section>

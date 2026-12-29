@@ -63,9 +63,11 @@ rules:
 
 If the product has a component library, copy its key parts (button, input, menu, card, dialog) into `~/.loom/systems/<slug>/components/`, taken from the library's source and built only from the tokens:
 
-- `components.yaml` lists each recipe: `name`, `title`, `summary` (its first sentence is the rule for when to use it), `source`, `import`, `code`, `root` class, and the `variants`, `sizes` and `states` it covers.
+- `components.yaml` lists each recipe: `name`, `level` (`page` for a page layout, left out for a component), `title`, `summary` (its first sentence is the rule for when to use it), `source`, `import`, `code`, `root` class, and the `variants`, `sizes` and `states` it covers.
 - `<name>.css` uses only `var(--token)` values. It writes each state twice, as the pseudo-class and as a frozen class (`.x-button:hover, .x-button.is-hover`), so the style guide can show every state at once.
 - `<name>.html` is a fragment of specimens with no `<style>` or `style=""`.
+
+Then copy the product's page layouts the same way, with `level: page`: the shell with its navigation, the page header, a list, a form and an empty state. Agents that find no page layout invent margins, widths and headers. Make the shell a query container and lay it out with `@container`, so a phone frame on a wide artboard gets the phone layout. `loom init` writes a small set to compare with.
 
 The full format is `docs/components.md` in the loom repo. Recipes stop every artboard from redrawing the button differently. `loom show <slug> --json` and `loom doctor` gate them.
 

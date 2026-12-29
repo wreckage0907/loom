@@ -767,6 +767,9 @@ form.sg-themes { display: none; }
   scroll-margin-top: 16px; }
 .sg-comp-head { grid-row: 1 / span 2; display: flex; flex-direction: column;
   align-items: start; gap: 4px; }
+.sg-comp-page { grid-template-columns: minmax(0, 1fr); }
+.sg-comp-page .sg-comp-head { grid-row: auto; flex-flow: row wrap; align-items: baseline;
+  gap: 4px 10px; }
 .sg-comp-title { font-size: 18px; font-weight: 700; margin: 0; color: var(--sg-ink); }
 .sg-comp-root { font-family: var(--sg-font-mono); font-size: 12px; color: var(--sg-ink-2); }
 .sg-comp-details { grid-column: -2; }

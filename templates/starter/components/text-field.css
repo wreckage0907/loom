@@ -1,0 +1,12 @@
+.ui-field { display: grid; gap: var(--space-1); min-width: 0; font-family: var(--font-1);
+  font-size: var(--type-2); line-height: 1.4; color: var(--color-text) }
+.ui-field-label { font-size: var(--type-1); font-weight: var(--font-weight-2) }
+.ui-field-input { box-sizing: border-box; width: 100%; padding: var(--space-3);
+  border: var(--border-width-1) solid var(--color-muted); border-radius: var(--radius-1);
+  background: var(--color-surface); color: var(--color-text);
+  font-family: var(--font-1); font-size: var(--type-2); line-height: 1.2 }
+.ui-field-input::placeholder { color: var(--color-muted); opacity: 1 }
+.ui-field-input:focus-visible, .ui-field-input.is-focus {
+  outline: var(--border-width-2) solid var(--color-primary) }
+.ui-field-input:disabled { opacity: 0.5; cursor: not-allowed }
+.ui-field-hint { font-size: var(--type-1); color: var(--color-muted) }

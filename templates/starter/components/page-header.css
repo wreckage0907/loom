@@ -1,0 +1,8 @@
+.ui-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: var(--space-3) var(--space-4); margin: 0 0 var(--space-5);
+  font-family: var(--font-1); color: var(--color-text) }
+.ui-header-text { min-width: 0 }
+.ui-header-title { margin: 0; font-size: var(--type-4); font-weight: var(--font-weight-2);
+  line-height: 1.2; overflow-wrap: anywhere }
+.ui-header-note { margin: var(--space-1) 0 0; font-size: var(--type-2); line-height: 1.4;
+  color: var(--color-muted) }

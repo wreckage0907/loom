@@ -2,7 +2,7 @@
 
 use serde::Serialize;
 
-use crate::core::components::{first_sentence, Component, ComponentSet};
+use crate::core::components::{first_sentence, Component, ComponentSet, Level};
 use crate::error::{LoomError, Result};
 use crate::output;
 use crate::store::LoomStore;
@@ -34,6 +34,7 @@ impl Part {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ComponentEntry {
     name: String,
+    level: Level,
     title: String,
     /// First sentence of the summary: the rule to read before use.
     rule: String,
@@ -59,6 +60,7 @@ pub(crate) fn entry(store: &LoomStore, slug: &str, component: &Component) -> Com
     let dir = store.components_dir(slug);
     ComponentEntry {
         name: spec.name.clone(),
+        level: spec.level,
         title: spec.title.clone(),
         rule: first_sentence(&spec.summary).to_string(),
         summary: spec.summary.clone(),
@@ -186,19 +188,25 @@ fn list(
         );
         return Ok(());
     };
-    println!("components · {slug} · {}", set.components.len());
     let width = set
         .components
         .iter()
         .map(|c| c.spec.name.len())
         .max()
         .unwrap_or(0);
-    for component in &set.components {
-        println!(
-            "  {:width$}  {}",
-            component.spec.name,
-            first_sentence(&component.spec.summary)
-        );
+    for (title, level) in [("pages", Level::Page), ("components", Level::Component)] {
+        let count = set.at(level).count();
+        if count == 0 {
+            continue;
+        }
+        println!("{title} · {slug} · {count}");
+        for component in set.at(level) {
+            println!(
+                "  {:width$}  {}",
+                component.spec.name,
+                first_sentence(&component.spec.summary)
+            );
+        }
     }
     println!(
         "next: `loom component <name>` for one recipe · `loom component --css` for the bundle"

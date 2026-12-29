@@ -12,7 +12,7 @@ The binary is the product. One skill, `skills/loom`, teaches agents to author ev
 | `references/diagram.md` | Tracing a state machine or architecture from code and drawing it in inline SVG |
 | `references/critique-rubric.md`, `references/critic-prompts.md` | A cold critique, and an advocate, attacker and decider debate |
 | `references/evaluate-rubric.md` | Principles-based scoring of an artifact, and a self-audit of a system |
-| `examples/tasks-artboard.html` | A complete artboard: three screens of a to-do app on the `loom init` starter system, gated strict |
+| `examples/tasks-artboard.html` | A complete artboard: a to-do app on the `loom init` starter system, built from its page recipes. Three phone screens and one desktop screen, gated strict |
 
 ```bash
 cp -r skills/loom ~/.agents/skills/      # or your harness's skills directory

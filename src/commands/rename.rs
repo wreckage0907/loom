@@ -1,6 +1,7 @@
 //! `loom rename` — rename a system slug or a CSS custom property.
 
 use std::fs;
+use std::path::PathBuf;
 
 use serde::Serialize;
 
@@ -26,6 +27,36 @@ struct RenameOutput {
     #[serde(skip_serializing_if = "Option::is_none")]
     bindings_updated: Option<usize>,
     path: String,
+}
+
+/// The recipe files that name the token, with the new name in place, and how
+/// often it occurred. The manifest counts too: its canvas is a token.
+fn renamed_recipes(
+    store: &LoomStore,
+    slug: &str,
+    old: &str,
+    new: &str,
+) -> Result<(Vec<(PathBuf, String)>, usize)> {
+    let Some(set) = store.load_components(slug)? else {
+        return Ok((Vec::new(), 0));
+    };
+    let dir = store.components_dir(slug);
+    let manifest = store.components_manifest_path(slug);
+    let text = common::read_text(&manifest, "components manifest")?;
+    let mut files = vec![(manifest, text)];
+    for recipe in set.components {
+        let name = &recipe.spec.name;
+        files.push((dir.join(format!("{name}.css")), recipe.css));
+        files.push((dir.join(format!("{name}.html")), recipe.html));
+    }
+    let mut total = 0;
+    files.retain_mut(|(_, text)| {
+        let (renamed, count) = rename_token_in_css(text, old, new);
+        *text = renamed;
+        total += count;
+        count > 0
+    });
+    Ok((files, total))
 }
 
 fn rename_token(
@@ -55,6 +86,9 @@ fn rename_token(
         ));
     }
 
+    // Read before anything is written, so a broken manifest changes nothing.
+    let (recipes, recipe_count) = renamed_recipes(store, &slug, old, new)?;
+
     let mut json_count = 0;
     let tokens_json_path = store.tokens_json_path(&slug);
     let json_value = match common::read_optional(&tokens_json_path, "tokens.json")? {
@@ -68,6 +102,9 @@ fn rename_token(
     };
 
     common::write_tokens_files(store, &slug, &new_css, Some(json_value))?;
+    for (path, text) in &recipes {
+        store::atomic_write(path, text.as_bytes())?;
+    }
     let guide = common::write_style_guide(
         store,
         &slug,
@@ -75,7 +112,7 @@ fn rename_token(
         &store.load_global_config()?,
     )?;
 
-    let replacements = css_count + json_count;
+    let replacements = css_count + json_count + recipe_count;
     if json {
         output::print_json(&RenameOutput {
             mode: "token".to_string(),

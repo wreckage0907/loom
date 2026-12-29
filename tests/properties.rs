@@ -14,7 +14,7 @@ use loom::config::CheckMode;
 use loom::core::artifact::{
     artifact_id, page_title, parse_artifact_id, render_doc, validate_sidecar, Kind, Sidecar,
 };
-use loom::core::components::{Component, ComponentManifest, ComponentSet, ComponentSpec};
+use loom::core::components::{Component, ComponentManifest, ComponentSet, ComponentSpec, Level};
 use loom::core::conformance::{check_artifact, check_artifact_strict, order_by_line, CheckOptions};
 use loom::core::css_lexer::{lex_css, lex_html};
 use loom::core::fuzzy::rank;
@@ -241,6 +241,7 @@ proptest! {
     fn recipe_rows_keep_specimens_and_escape_the_manifest(
         names in prop::collection::btree_set("[a-z][a-z0-9-]{0,8}", 1..5),
         text in "[ -~]{0,30}",
+        level in prop_oneof![Just(Level::Component), Just(Level::Page)],
     ) {
         let hostile = format!("{text}</details></article><b id=\"component-x\">");
         let components: Vec<Component> = names
@@ -248,6 +249,7 @@ proptest! {
             .map(|name| Component {
                 spec: ComponentSpec {
                     name: name.clone(),
+                    level,
                     title: hostile.clone(),
                     summary: hostile.clone(),
                     source: Some(hostile.clone()),
@@ -282,6 +284,39 @@ proptest! {
         for name in &names {
             prop_assert_eq!(html.matches(&format!(" id=\"component-{name}\"")).count(), 1);
             prop_assert_eq!(html.matches(&format!("class=\"specimen-{name}\"")).count(), 1);
+        }
+    }
+
+    #[test]
+    fn every_recipe_is_a_page_or_a_component_and_keeps_its_level(
+        recipes in prop::collection::btree_map("[a-z][a-z0-9-]{0,8}", any::<bool>(), 0..8),
+    ) {
+        let specs: Vec<ComponentSpec> = recipes
+            .iter()
+            .map(|(name, page)| ComponentSpec {
+                name: name.clone(),
+                level: if *page { Level::Page } else { Level::Component },
+                title: "Title".into(),
+                summary: "Summary.".into(),
+                ..Default::default()
+            })
+            .collect();
+        let manifest = ComponentManifest {
+            version: 1, prefix: None, canvas: None, source: None, components: specs,
+        };
+        let yaml = serde_yaml_ng::to_string(&manifest).unwrap();
+        prop_assert_eq!(yaml.matches("level: page").count(), recipes.values().filter(|p| **p).count());
+        prop_assert!(!yaml.contains("level: component"));
+        let manifest: ComponentManifest = serde_yaml_ng::from_str(&yaml).unwrap();
+        let components = manifest.components.iter().map(|spec| Component {
+            spec: spec.clone(), css: String::new(), html: String::new(),
+        }).collect();
+        let set = ComponentSet { manifest, components };
+        for (level, page) in [(Level::Page, true), (Level::Component, false)] {
+            let listed: Vec<&str> = set.at(level).map(|c| c.spec.name.as_str()).collect();
+            let expected: Vec<&str> =
+                recipes.iter().filter(|(_, p)| **p == page).map(|(name, _)| name.as_str()).collect();
+            prop_assert_eq!(listed, expected);
         }
     }
 

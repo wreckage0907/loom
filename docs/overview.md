@@ -34,7 +34,7 @@ If an alias points nowhere, or a value is not something Loom can draw, the row s
 
 ![Breakpoints in the phone layout](images/guide-breakpoints-phone.png)
 
-**Components** lists each recipe by name beside its examples. Open **Guidance and code** under an example for the rule, notes, variants, sizes, states, import, source, usage code and the `loom component` command. Select a code value to copy it.
+**Components** lists each recipe by name beside its examples. Page layouts are marked **Page** and use the full width. Open **Guidance and code** under an example for the rule, notes, variants, sizes, states, import, source, usage code and the `loom component` command. Select a code value to copy it.
 
 **Preview theme** switches the examples between the system's light and dark themes. The button in the header changes only the guide, so you can check a dark component from a light page. When a system defines one theme, the guide says **Light only** or **Dark only** instead.
 
