@@ -8,9 +8,9 @@
 // Test helpers fail loudly by design; the no-panic lints guard shipped code.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use loom::config::CheckMode;
+use loom::config::{CheckMode, MergedRule, RuleLayer, RulePolarity};
 use loom::core::artifact::{
     artifact_id, page_title, parse_artifact_id, render_doc, validate_sidecar, Kind, Sidecar,
 };
@@ -19,6 +19,7 @@ use loom::core::components::{
 };
 use loom::core::conformance::{check_artifact, check_artifact_strict, order_by_line, CheckOptions};
 use loom::core::css_lexer::{lex_css, lex_html};
+use loom::core::design_md::{self, DesignDoc};
 use loom::core::fuzzy::rank;
 use loom::core::names::{check_artifact_name, check_slug, is_safe_segment};
 use loom::core::normalize::{
@@ -813,5 +814,250 @@ proptest! {
         let last = haystacks.len() - 1;
         prop_assert!(rank(&query, &haystacks).iter().any(|(index, _)| *index == last));
         prop_assert_eq!(rank("", &haystacks).len(), haystacks.len());
+    }
+}
+
+/// Keys that YAML, CSS or loom could read as something else.
+fn design_key() -> impl Strategy<Value = String> {
+    let odd = [
+        "1",
+        "2xl",
+        "1.5",
+        "DEFAULT",
+        "on",
+        "null",
+        "light",
+        "dark",
+        "text",
+        "size",
+        "family",
+        "line-height",
+        "shadow",
+        "surface.card",
+        "a_b",
+        "a b",
+        "x--y",
+        "--",
+        "é",
+    ];
+    prop_oneof![
+        prop::sample::select(odd.to_vec()).prop_map(str::to_string),
+        "[a-c][a-c1-3-]{0,3}",
+    ]
+}
+
+/// A section of a DESIGN.md with these values, or references to itself.
+fn design_section(
+    section: &'static str,
+    values: &'static [&'static str],
+) -> impl Strategy<Value = Vec<(String, String)>> {
+    let value = prop_oneof![
+        4 => prop::sample::select(values).prop_map(str::to_string),
+        1 => design_key().prop_map(move |key| format!("{{{section}.{key}}}")),
+    ];
+    prop::collection::vec((design_key(), value), 0..6)
+}
+
+/// A DESIGN.md with some of everything that loom reads.
+fn design_file() -> impl Strategy<Value = String> {
+    const COLORS: &[&str] = &["#0a0", "white", "rgb(1 2 3 / 50%)", "transparent", "12px"];
+    const LENGTHS: &[&str] = &["0", "4px", "-0.50rem", "8px 12px", "12", "50%"];
+    const TYPE: &[(&str, &str)] = &[
+        ("fontFamily", "Public Sans, 'A, B', serif"),
+        ("fontSize", "1.50rem"),
+        ("fontWeight", "700"),
+        ("lineHeight", "1.5"),
+        ("lineHeight", "24px"),
+        ("letterSpacing", "-0.02em"),
+        ("fontFeature", "ss01, \"tnum\" on"),
+        ("textTransform", "uppercase"),
+    ];
+    let typography = (design_key(), prop::sample::select(TYPE))
+        .prop_map(|(key, (prop, value))| (key, prop.to_string(), value.to_string()));
+    let rule = (
+        any::<bool>(),
+        "[A-Za-z*`#>!-]{1,3} [a-z `*_.:#-]{0,20}( \\{colors\\.a\\}| --color-a)?",
+    );
+    (
+        prop::option::of("[A-Za-z0-9 :#&'\"-]{1,20}"),
+        prop::option::of("[A-Za-z0-9 :#&*`<>'\"-]{1,40}"),
+        prop::array::uniform3(design_section("colors", COLORS)),
+        design_section("rounded", LENGTHS),
+        design_section("spacing", LENGTHS),
+        prop::collection::vec(typography, 0..8),
+        prop::collection::vec(rule, 0..5),
+    )
+        .prop_map(
+            |(name, description, [plain, light, dark], rounded, spacing, typography, rules)| {
+                let map = |pairs: Vec<(String, String)>| -> serde_yaml_ng::Mapping {
+                    let pairs = pairs.into_iter();
+                    pairs
+                        .map(|(key, value)| (key.into(), value.into()))
+                        .collect()
+                };
+                let mut colors = map(plain);
+                for (theme, values) in [("light", light), ("dark", dark)] {
+                    if !values.is_empty() {
+                        colors.insert(theme.into(), map(values).into());
+                    }
+                }
+                let mut fonts: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
+                for (key, prop, value) in typography {
+                    fonts.entry(key).or_default().push((prop, value));
+                }
+                let fonts: serde_yaml_ng::Mapping = fonts
+                    .into_iter()
+                    .map(|(key, props)| (key.into(), map(props).into()))
+                    .collect();
+                let mut front = serde_yaml_ng::Mapping::new();
+                front.insert("ok".into(), "ignored".into());
+                for (key, text) in [("name", name), ("description", description)] {
+                    front.extend(text.map(|text| (key.into(), text.into())));
+                }
+                front.insert("colors".into(), colors.into());
+                front.insert("typography".into(), fonts.into());
+                front.insert("rounded".into(), map(rounded).into());
+                front.insert("spacing".into(), map(spacing).into());
+                let mut text = format!("---\n{}---\n", serde_yaml_ng::to_string(&front).unwrap());
+                text.push_str("\n## Do's and Don'ts\n");
+                for (heading, side) in [("Do", true), ("Don't", false)] {
+                    text.push_str(&format!("\n### {heading}\n\n"));
+                    for (_, rule) in rules.iter().filter(|(yes, _)| *yes == side) {
+                        text.push_str(&format!("- {rule}\n"));
+                    }
+                }
+                text
+            },
+        )
+}
+
+fn export_design(doc: &DesignDoc) -> design_md::Written {
+    let rules: Vec<MergedRule> = doc
+        .rules
+        .iter()
+        .map(|(polarity, text)| MergedRule {
+            id: "rule".to_string(),
+            text: text.clone(),
+            enforce: None,
+            polarity: *polarity,
+            source_layer: RuleLayer::System,
+        })
+        .collect();
+    design_md::write(&design_md::Source {
+        name: doc.name.as_deref().unwrap_or("Acme"),
+        description: doc.description.as_deref(),
+        tokens_css: &doc.tokens_css,
+        rules: &rules.iter().collect::<Vec<_>>(),
+        recipes: &[],
+    })
+}
+
+/// The value of every token in the light and in the dark theme, after `var()`.
+fn values_by_theme(tokens_css: &str) -> [BTreeMap<String, String>; 2] {
+    let doc = parse_tokens_css(tokens_css);
+    let mut dark = doc.light_map();
+    dark.extend(doc.dark_map());
+    [doc.light_map(), dark].map(|theme| {
+        let value = |name: &String| {
+            let mut value = &theme[name];
+            while let Some(target) = value.strip_prefix("var(").and_then(|v| v.strip_suffix(')')) {
+                value = &theme[target];
+            }
+            value.clone()
+        };
+        theme
+            .keys()
+            .map(|name| (name.clone(), value(name)))
+            .collect()
+    })
+}
+
+proptest! {
+    #![proptest_config(config())]
+
+    #[test]
+    fn a_design_file_survives_import_and_export(text in design_file()) {
+        let Ok(first) = design_md::read(&text) else {
+            return Ok(());
+        };
+        let written = export_design(&first);
+        prop_assert_eq!(&written.notes, &[], "everything that was read can be written");
+        let second = design_md::read(&written.markdown).unwrap();
+        prop_assert_eq!(&second.notes, &[], "{}", written.markdown);
+        prop_assert_eq!(values_by_theme(&second.tokens_css), values_by_theme(&first.tokens_css));
+        // A rule may name `{colors.a}` in a file with no such color. Another key,
+        // such as `a-`, can get that name, and then the rule points to it.
+        let by_side = |doc: &DesignDoc| {
+            let rules = doc.rules.iter();
+            let (dos, donts): (Vec<_>, Vec<_>) = rules
+                .map(|(side, text)| (*side, text.replace("{colors.a}", "--color-a")))
+                .partition(|(side, _)| *side == RulePolarity::Do);
+            [dos, donts]
+        };
+        prop_assert_eq!(by_side(&second), by_side(&first));
+        prop_assert_eq!(&second.description, &first.description);
+        prop_assert_eq!(second.name.as_deref(), first.name.as_deref().or(Some("Acme")));
+        prop_assert_eq!(export_design(&second).markdown, written.markdown);
+    }
+
+    #[test]
+    fn no_value_in_a_design_file_leaves_its_declaration(
+        text in css_like(),
+        end in "[;{}<>/*\"'\\\\()]{0,3}",
+    ) {
+        let value = format!("{text}{end}");
+        let key: String = value.chars().take(100).collect();
+        let fonts = ["fontFamily", "fontSize", "fontWeight", "lineHeight", "fontFeature"];
+        let fonts: BTreeMap<_, _> = fonts.into_iter().map(|prop| (prop, &value)).collect();
+        let motion = BTreeMap::from([("duration", &value), ("timingFunction", &value)]);
+        let front = serde_json::json!({
+            "colors": { "a": &value, key: "red", "b": format!("color-mix({value})") },
+            "typography": { "a": fonts, "b": { "fontFamily": format!("'{value}'") } },
+            "spacing": { "a": &value, "ok": "4px" },
+            "rounded": { "a": &value },
+            "motion": { "a": motion, "b": { "timingFunction": format!("steps({value})") } },
+        });
+        let yaml = serde_yaml_ng::to_string(&front).unwrap();
+        let doc = design_md::read(&format!("---\n{yaml}---\n")).unwrap();
+        let line = Regex::new(
+            r"^(?:  --[A-Za-z0-9_-]+: [^;{}]+;(?: /\* structural zero \*/)?|  /\* [a-z]+ \*/|:root \{|\}|)$",
+        )
+        .unwrap();
+        let (_, rules) = doc.tokens_css.split_once("*/\n").unwrap();
+        for css in rules.lines() {
+            prop_assert!(line.is_match(css), "{css}");
+            let value = css.split_once(": ").map_or("", |(_, value)| value);
+            let value = value.trim_end_matches("/* structural zero */");
+            prop_assert!(!value.contains("/*") && !value.contains('<'), "{css}");
+            prop_assert_eq!(value.matches('"').count() % 2, 0, "{}", css);
+            prop_assert_eq!(value.matches('(').count(), value.matches(')').count(), "{}", css);
+        }
+    }
+
+    #[test]
+    fn any_tokens_become_a_design_file_that_loom_reads(css in css_like(), more in css_like()) {
+        let tokens_css = format!(":root {{ --color-a: red; --x: {more}; {css} }} {more}");
+        let written = design_md::write(&design_md::Source {
+            name: "Acme",
+            description: Some(&more),
+            tokens_css: &tokens_css,
+            rules: &[],
+            recipes: &[],
+        });
+        match design_md::read(&written.markdown) {
+            Ok(doc) => prop_assert_eq!(doc.notes, vec![], "{}", written.markdown),
+            Err(rejection) => prop_assert!(
+                rejection.message.contains("no design tokens"),
+                "{rejection:?}\n{}",
+                written.markdown
+            ),
+        }
+    }
+
+    #[test]
+    fn reading_a_design_file_never_panics(text in css_like(), front in css_like()) {
+        let _ = design_md::read(&format!("---\n{front}\n---\n{text}"));
+        let rules = format!("---\ncolors: {{ a: red }}\n---\n## Do's and Don'ts\n{text}");
+        let _ = design_md::read(&rules);
     }
 }

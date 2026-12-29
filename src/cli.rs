@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 
 use crate::core::artifact::Kind;
 
@@ -169,9 +169,18 @@ pub enum Command {
         description: Option<String>,
     },
 
-    /// Copy a legacy design system or token file into the loom store.
+    /// Copy a DESIGN.md, a token file, or a legacy design system into the loom store.
+    #[command(
+        long_about = "Make a system from files that already exist. The source is never modified.\n\n\
+                      DESIGN.md: its YAML becomes tokens.css, `light` and `dark` color groups \
+                      become themes, and the Do's and Don'ts become guidance rules. What has no \
+                      place in loom is listed. For one on the web, run \
+                      `curl -fsSL <raw-url> | loom import -`.\n\n\
+                      tokens.css, or a folder that has one: copied as it is."
+    )]
     Import {
-        /// Legacy `~/.design-studio/<name>` directory, flat token directory, or tokens.css file.
+        /// DESIGN.md (`-` reads stdin), tokens.css, token directory, or legacy
+        /// `~/.design-studio/<name>` directory.
         path: PathBuf,
         /// Target system slug (defaults to the source name).
         #[arg(long)]
@@ -179,6 +188,22 @@ pub enum Command {
         /// Human-readable system name.
         #[arg(long)]
         name: Option<String>,
+    },
+
+    /// Print a system in a format that other tools read.
+    #[command(
+        long_about = "Print a system to stdout in a format that other tools read. loom never \
+                      writes the file into a project: redirect the output where you want it.\n\n\
+                      design-md: a DESIGN.md (https://github.com/google-labs-code/design.md, \
+                      version alpha) with the tokens as YAML and the rules as Do's and Don'ts. \
+                      Tokens that the format cannot hold are in the prose, and stderr lists them."
+    )]
+    Export {
+        /// System slug (defaults to the bound system for the current directory).
+        slug: Option<String>,
+        /// What to print.
+        #[arg(long, value_enum)]
+        format: ExportFormat,
     },
 
     /// Rename a system slug, or a CSS custom property when `old` starts with `--`.
@@ -201,7 +226,8 @@ pub enum Command {
     Diff {
         /// System slug (defaults to the bound system).
         slug: Option<String>,
-        /// Fresh tokens from a tokens.css file/directory, harvest JSON, or URL.
+        /// Fresh tokens from a DESIGN.md (`-` reads stdin), a tokens.css file/directory,
+        /// harvest JSON, or URL.
         #[arg(long)]
         fresh: Option<String>,
         /// Fresh tokens from a saved harvest JSON file.
@@ -291,6 +317,12 @@ pub struct NewArgs {
     /// Open the artifact in the browser.
     #[arg(long)]
     pub open: bool,
+}
+
+/// `--format` for `loom export`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum ExportFormat {
+    DesignMd,
 }
 
 /// `--kind` filter for `loom list`.

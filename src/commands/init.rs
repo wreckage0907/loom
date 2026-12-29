@@ -1,8 +1,6 @@
 //! `loom init [slug]` — create a clean starter system.
 
 use std::fs;
-use std::io;
-use std::path::Path;
 
 use serde::Serialize;
 
@@ -53,28 +51,6 @@ struct InitOutput {
     style_guide: String,
 }
 
-fn create_failed(path: &Path, err: io::Error) -> LoomError {
-    LoomError::io(
-        format!("failed to create `{}`", path.display()),
-        format!("Check permissions on `{}` and retry.", path.display()),
-        err,
-    )
-}
-
-/// Create the system's folder. One that is already there may hold somebody's
-/// recipes, so it is never written to.
-fn claim_dir(dir: &Path, slug: &str) -> Result<()> {
-    fs::create_dir(dir).map_err(|err| {
-        if err.kind() != io::ErrorKind::AlreadyExists {
-            return create_failed(dir, err);
-        }
-        LoomError::usage(
-            format!("`{}` already exists but has no loom.yaml", dir.display()),
-            format!("Move or delete that folder, then run `loom init {slug}` again."),
-        )
-    })
-}
-
 fn write_system(
     store: &LoomStore,
     cfg: &SystemConfig,
@@ -86,7 +62,7 @@ fn write_system(
         store.critic_dir(slug),
         store.evaluations_dir(slug),
     ] {
-        fs::create_dir_all(&dir).map_err(|err| create_failed(&dir, err))?;
+        fs::create_dir_all(&dir).map_err(|err| common::create_failed(&dir, err))?;
     }
     let components_dir = store.components_dir(slug);
     for (name, text) in STARTER_COMPONENTS {
@@ -143,7 +119,7 @@ pub(crate) fn run(
     cfg.source.updated_at = Some(now);
 
     let dir = store.system_dir(&slug);
-    claim_dir(&dir, &slug)?;
+    common::claim_dir(&dir, &format!("loom init {slug}"))?;
     let doc = parse_tokens_css(STARTER_TOKENS_CSS);
     let guide = write_system(store, &cfg, &doc).inspect_err(|_| {
         // This run created the folder. Left behind, it would block a retry.

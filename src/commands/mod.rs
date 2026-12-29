@@ -6,8 +6,10 @@ pub(crate) mod common;
 pub(crate) mod completions;
 pub(crate) mod component;
 pub(crate) mod context;
+pub(crate) mod design_md;
 pub(crate) mod diff;
 pub(crate) mod doctor;
+pub(crate) mod export;
 pub(crate) mod extract;
 pub(crate) mod gallery;
 pub(crate) mod import;
@@ -133,6 +135,9 @@ pub fn run(cli: Cli) -> Result<Outcome> {
         Command::Import { path, slug, name } => {
             import::run(&store, &path, slug.as_deref(), name.as_deref(), json)
                 .map(|()| Outcome::Success)
+        }
+        Command::Export { slug, format } => {
+            export::run(&store, slug.as_deref(), format, json).map(|()| Outcome::Success)
         }
         Command::Rename {
             old,

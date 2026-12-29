@@ -68,6 +68,16 @@ pub struct ScopedValues<'a> {
     pub values: Vec<(&'a str, &'a str)>,
 }
 
+/// What a file says about one token.
+pub(super) struct TokenValues<'a> {
+    pub light: Option<&'a str>,
+    /// Set only when the dark theme changes the value.
+    pub dark: Option<&'a str>,
+    /// Where the token has other values, as in [`ScopedValues`].
+    pub scopes: Vec<&'a str>,
+    pub comment: Option<&'a str>,
+}
+
 /// A JSON object in the order of the file, so that a scale reads as a scale.
 fn in_order<S: Serializer>(pairs: &[(&str, &str)], serializer: S) -> Result<S::Ok, S::Error> {
     serializer.collect_map(pairs.iter().copied())
@@ -195,6 +205,33 @@ impl TokenIndex {
             .count()
     }
 
+    /// Every token once, with its group and all that the file says about it.
+    pub(super) fn each(&self) -> Vec<(&str, String, TokenValues<'_>)> {
+        let groups = self.groups().into_iter();
+        let tokens = groups.flat_map(|TokenGroup { id, names }| {
+            let named = move |name| (name, id.clone(), self.token(name));
+            names.into_iter().map(named)
+        });
+        tokens.collect()
+    }
+
+    fn token(&self, name: &str) -> TokenValues<'_> {
+        let (light, dark) = self.themed(name);
+        let scoped = self.scoped.iter();
+        TokenValues {
+            light: light.map(|token| token.value.as_str()),
+            dark: dark.map(|token| token.value.as_str()),
+            scopes: scoped
+                .filter(|(_, declared)| declared.contains_key(name))
+                .map(|(scope, _)| scope.as_str())
+                .collect(),
+            comment: [light, dark]
+                .into_iter()
+                .flatten()
+                .find_map(|token| token.comment.as_deref()),
+        }
+    }
+
     pub fn values<'a>(&'a self, group: &'a TokenGroup<'a>) -> GroupValues<'a> {
         let mut values = GroupValues {
             group: &group.id,
@@ -204,14 +241,10 @@ impl TokenIndex {
             notes: Vec::new(),
         };
         for &name in &group.names {
-            let (light, dark) = self.themed(name);
-            values.light.extend(light.map(|t| (name, t.value.as_str())));
-            values.dark.extend(dark.map(|t| (name, t.value.as_str())));
-            let note = [light, dark]
-                .into_iter()
-                .flatten()
-                .find_map(|token| token.comment.as_deref());
-            values.notes.extend(note.map(|note| (name, note)));
+            let token = self.token(name);
+            values.light.extend(token.light.map(|value| (name, value)));
+            values.dark.extend(token.dark.map(|value| (name, value)));
+            values.notes.extend(token.comment.map(|note| (name, note)));
         }
         for (scope, declared) in &self.scoped {
             let found: Vec<_> = group
@@ -257,7 +290,7 @@ fn role(name: &str, value: Option<&str>) -> String {
     scale.to_owned()
 }
 
-fn one_line(text: &str) -> String {
+pub(super) fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 

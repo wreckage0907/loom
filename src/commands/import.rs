@@ -1,17 +1,21 @@
-//! `loom import <path>` — non-destructive copy of legacy systems and token files.
+//! `loom import <path>` — a system from a DESIGN.md, a token file or a legacy
+//! system. The source is never modified.
 
+use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 
 use serde::Serialize;
 
-use crate::config::{parse_rules_from_components_md, SourceType, SystemConfig};
+use crate::config::{guidance_rules, parse_rules_from_components_md, SourceType, SystemConfig};
+use crate::core::design_md::Note;
 use crate::core::tokens::{parse_tokens_css, token_doc_to_json};
 use crate::error::{LoomError, Result};
 use crate::output;
 use crate::store::{self, LoomStore};
 
 use super::common;
+use super::design_md::{self, DesignFile};
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -24,6 +28,15 @@ struct ImportOutput {
     legacy_style_guide: Option<String>,
     style_guide: String,
     tokens: usize,
+    #[serde(flatten)]
+    design_md: Option<LeftOut>,
+}
+
+/// What a DESIGN.md has and the new system does not.
+#[derive(Debug, Serialize)]
+struct LeftOut {
+    components: Vec<String>,
+    notes: Vec<Note>,
 }
 
 fn is_skipped_dir(name: &str) -> bool {
@@ -138,6 +151,134 @@ fn read_components_rules(
     Ok(parse_rules_from_components_md(&markdown))
 }
 
+fn check_free(store: &LoomStore, slug: &str) -> Result<()> {
+    if store.system_exists(slug) {
+        return Err(LoomError::usage(
+            format!("system `{slug}` already exists"),
+            "Pass `--slug <new-slug>` to import under a different name (sources are never modified).",
+        ));
+    }
+    Ok(())
+}
+
+/// The slug for a DESIGN.md: the name it gives, or else the folder it is in,
+/// because most of these files have the same file name.
+fn design_slug(source: &Path, file: &DesignFile) -> Result<String> {
+    let folder = fs::canonicalize(source).ok();
+    let folder = folder
+        .as_deref()
+        .and_then(Path::parent)
+        .and_then(Path::file_name);
+    let folder = folder.map(|name| name.to_string_lossy().to_string());
+    [file.doc.name.clone(), folder]
+        .into_iter()
+        .flatten()
+        .find(|name| name.contains(|c: char| c.is_ascii_alphanumeric()))
+        .map(|name| common::slugify_name(&name))
+        .ok_or_else(|| {
+            LoomError::usage(
+                "this DESIGN.md has no name to make a slug from",
+                "Pass `--slug <slug>`.",
+            )
+        })
+}
+
+fn write_design_system(
+    store: &LoomStore,
+    cfg: &SystemConfig,
+    file: &DesignFile,
+) -> Result<common::StyleGuideWritten> {
+    let css = &file.doc.tokens_css;
+    let tokens = token_doc_to_json(&parse_tokens_css(css));
+    let mut files = common::tokens_files(store, &cfg.slug, css, &tokens)?.to_vec();
+    files.push((store.imported_design_path(&cfg.slug), file.text.clone()));
+    store::atomic_write_all(&files)?;
+    store.save_system_config(cfg)?;
+    common::write_style_guide(store, &cfg.slug, cfg, &store.load_global_config()?)
+}
+
+fn import_design_md(
+    store: &LoomStore,
+    source: &Path,
+    slug: Option<&str>,
+    name: Option<&str>,
+    json: bool,
+) -> Result<()> {
+    let file = design_md::load(source)?;
+    let slug = match slug {
+        Some(slug) => slug.to_string(),
+        None => design_slug(source, &file)?,
+    };
+    store::validate_slug(&slug)?;
+    check_free(store, &slug)?;
+
+    let name = name.or(file.doc.name.as_deref());
+    let name = name.map_or_else(|| common::title_from_slug(&slug), str::to_string);
+    let mut cfg = SystemConfig::new(&slug, name);
+    cfg.description.clone_from(&file.doc.description);
+    cfg.source.source_type = SourceType::Import;
+    let origin = match source.to_string_lossy() {
+        stdin if stdin == "-" => "a DESIGN.md on stdin".to_string(),
+        path => path.to_string(),
+    };
+    cfg.source.origin = Some(origin.clone());
+    let now = common::now_iso();
+    cfg.source.imported_at = Some(now.clone());
+    cfg.source.updated_at = Some(now);
+    (cfg.rules.do_rules, cfg.rules.dont_rules) =
+        guidance_rules(file.doc.rules.clone(), HashSet::new());
+
+    store.ensure_initialized()?;
+    let dir = store.system_dir(&slug);
+    common::claim_dir(&dir, "loom import")?;
+    let guide = write_design_system(store, &cfg, &file).inspect_err(|_| {
+        // This run created the folder. Left behind, it would block a retry.
+        let _ = fs::remove_dir_all(&dir);
+    })?;
+
+    let tokens = parse_tokens_css(&file.doc.tokens_css).count();
+    let copy = store.imported_design_path(&slug).display().to_string();
+    let DesignFile { doc, .. } = file;
+    if json {
+        return output::print_json(&ImportOutput {
+            slug,
+            path: dir.display().to_string(),
+            copied: vec![copy],
+            do_rules: cfg.rules.do_rules.len(),
+            dont_rules: cfg.rules.dont_rules.len(),
+            legacy_style_guide: None,
+            style_guide: guide.path.display().to_string(),
+            tokens,
+            design_md: Some(LeftOut {
+                components: doc.components,
+                notes: doc.notes,
+            }),
+        });
+    }
+
+    println!("imported {slug} from {origin}");
+    println!(
+        "tokens: {tokens} · rules: {} do · {} dont",
+        cfg.rules.do_rules.len(),
+        cfg.rules.dont_rules.len()
+    );
+    println!("kept the file as {copy}, for `loom diff {slug} --fresh <next-file>`");
+    println!(
+        "style guide: {} {}",
+        guide.path.display(),
+        output::status_pill(guide.check_pass)
+    );
+    design_md::print_notes(&doc.notes);
+    if !doc.components.is_empty() {
+        println!(
+            "components to build as recipes, from their entries in the kept file: {}",
+            doc.components.join(", ")
+        );
+    }
+    println!("next: run `loom open {slug}`");
+    Ok(())
+}
+
 pub(crate) fn run(
     store: &LoomStore,
     path: &Path,
@@ -145,10 +286,16 @@ pub(crate) fn run(
     name: Option<&str>,
     json: bool,
 ) -> Result<()> {
+    if let Some(url) = path.to_str().filter(|text| design_md::is_url(text)) {
+        return Err(design_md::download_first(url, "import -"));
+    }
+    if let Some(source) = design_md::find(path) {
+        return import_design_md(store, &source, slug, name, json);
+    }
     if !path.exists() {
         return Err(LoomError::not_found(
             format!("no such import source: {}", path.display()),
-            "Pass a legacy `~/.design-studio/<name>` directory, a token directory, or a tokens.css file.",
+            "Pass a DESIGN.md, a tokens.css file, a token directory, or a legacy `~/.design-studio/<name>` directory.",
         ));
     }
 
@@ -166,12 +313,7 @@ pub(crate) fn run(
         .unwrap_or_else(|| common::slugify_name(&default_name));
     store::validate_slug(&slug)?;
 
-    if store.system_exists(&slug) {
-        return Err(LoomError::usage(
-            format!("system `{slug}` already exists"),
-            "Pass `--slug <new-slug>` to import under a different name (sources are never modified).",
-        ));
-    }
+    check_free(store, &slug)?;
 
     store.ensure_initialized()?;
     let target = store.system_dir(&slug);
@@ -208,7 +350,7 @@ pub(crate) fn run(
         if !path.join("tokens.css").is_file() {
             return Err(LoomError::usage(
                 format!("`{}` does not contain a tokens.css", path.display()),
-                "Point loom at a legacy `design-system/` parent, a flat token directory, or a single tokens.css file.",
+                "Point loom at a DESIGN.md, a legacy `design-system/` parent, a flat token directory, or a single tokens.css file.",
             ));
         }
         copy_tree(path, &target, &mut copies, &mut legacy_guide)?;
@@ -283,6 +425,7 @@ pub(crate) fn run(
             legacy_style_guide,
             style_guide: guide.path.display().to_string(),
             tokens: doc.count(),
+            design_md: None,
         })?;
         return Ok(());
     }

@@ -2,6 +2,7 @@
 //! style-guide rendering, and small serialization utilities.
 
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use chrono::Utc;
@@ -55,6 +56,40 @@ pub(crate) fn read_text(path: &Path, what: &str) -> Result<String> {
             )
         }
     })
+}
+
+pub(crate) fn read_stdin() -> Result<String> {
+    let mut text = String::new();
+    std::io::stdin().read_to_string(&mut text).map_err(|err| {
+        LoomError::io(
+            "failed to read the source from stdin",
+            "Pipe UTF-8 text into the command, or pass a file path.",
+            err,
+        )
+    })?;
+    Ok(text)
+}
+
+/// Create a system's folder. One that is already there may hold somebody's
+/// recipes, so it is never written to.
+pub(crate) fn claim_dir(dir: &Path, command: &str) -> Result<()> {
+    fs::create_dir(dir).map_err(|err| {
+        if err.kind() != std::io::ErrorKind::AlreadyExists {
+            return create_failed(dir, err);
+        }
+        LoomError::usage(
+            format!("`{}` already exists but has no loom.yaml", dir.display()),
+            format!("Move or delete that folder, then run `{command}` again."),
+        )
+    })
+}
+
+pub(crate) fn create_failed(path: &Path, err: std::io::Error) -> LoomError {
+    LoomError::io(
+        format!("failed to create `{}`", path.display()),
+        format!("Check permissions on `{}` and retry.", path.display()),
+        err,
+    )
 }
 
 pub(crate) fn read_optional(path: &Path, what: &str) -> Result<Option<String>> {

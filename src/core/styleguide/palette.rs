@@ -44,7 +44,7 @@ enum Paint<'a> {
 
 /// The name and arguments of a value that is exactly one function call.
 /// Lists such as `rgba(…) 0 1px 2px` or `var(--a) var(--b)` are not.
-pub(super) fn single_call(value: &str) -> Option<(&str, &str)> {
+pub(in crate::core) fn single_call(value: &str) -> Option<(&str, &str)> {
     let (name, rest) = value.split_once('(')?;
     let args = rest.strip_suffix(')')?;
     let mut depth = 0usize;
@@ -158,7 +158,7 @@ fn unit(channel: &str) -> Option<Unit> {
 
 /// Whether a color the normalizer parsed is also valid CSS that can stand
 /// alone in a declaration. The original channels are kept, so check them.
-fn is_css_color(value: &str) -> bool {
+pub(in crate::core) fn is_css_color(value: &str) -> bool {
     if let Some(hex) = value.strip_prefix('#') {
         return hex.bytes().all(|b| b.is_ascii_hexdigit());
     }

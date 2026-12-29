@@ -349,11 +349,18 @@ fn validate_merged(rules: &MergedRules) -> Result<()> {
 /// deterministic slugs derived from the guidance text, prefixed `do-` /
 /// `dont-` and de-duplicated with `-2`, `-3`, …
 pub fn parse_rules_from_components_md(markdown: &str) -> (Vec<Rule>, Vec<Rule>) {
+    guidance_rules(usage_rule_bullets(markdown), HashSet::new())
+}
+
+/// Guidance rules for these texts, with ids that are not in `used_ids`.
+pub fn guidance_rules(
+    texts: Vec<(RulePolarity, String)>,
+    mut used_ids: HashSet<String>,
+) -> (Vec<Rule>, Vec<Rule>) {
     let mut do_rules = Vec::new();
     let mut dont_rules = Vec::new();
-    let mut used_ids: HashSet<String> = HashSet::new();
 
-    for (polarity, text) in usage_rule_bullets(markdown) {
+    for (polarity, text) in texts {
         let slug = slugify_guidance(&text);
         let prefix = match polarity {
             RulePolarity::Do => "do",

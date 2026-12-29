@@ -5,6 +5,9 @@ All notable changes to loom. Format: [Keep a Changelog](https://keepachangelog.c
 ## [Unreleased]
 
 ### Added
+- `loom import DESIGN.md` makes a system from a [DESIGN.md](https://github.com/google-labs-code/design.md) (version alpha): the YAML becomes `tokens.css`, `light` and `dark` color groups become themes, and the Do's and Don'ts become guidance rules. It lists what did not map, on stderr and as `notes` and `components` in `--json`. `loom import -` reads one from stdin, as in `curl -fsSL <raw-url> | loom import -` (#7).
+- `loom export [slug] --format design-md` prints a system as a DESIGN.md on stdout. Tokens that the format cannot hold, such as shadows, are in its prose and listed on stderr (#7).
+- `loom diff <slug> --fresh DESIGN.md` shows what a newer DESIGN.md changes in both themes and in the rules, and keeps your own edits. In `--json` this adds `dark`, `rules` and `notes`; the output for other sources has not changed (#7).
 - Page recipes: a recipe with `level: page` in `components.yaml` is a page layout, such as a shell, a header or a form. `loom context` lists page layouts under `pages`, apart from `components`, so an agent starts a screen from one instead of inventing margins and widths. `loom component` lists them first, and its entries and those of `loom context --full` have a `level` (#66).
 - `loom init` writes five page recipes (page shell, page header, list, form, empty state), a button and a text field. The starter also gains a dark theme, a breakpoint, border and column widths, and a color for text on the primary color. Existing systems do not change (#66).
 - A new artboard has a style for desktop frames: `class="desktop"` in place of `class="phone"` makes a 1280×800 frame (#66).

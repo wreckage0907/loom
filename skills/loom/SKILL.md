@@ -79,11 +79,13 @@ loom component [name] [--css|--html]     # list page layouts and components, pri
 loom extract <url|path> --slug <slug>    # tokens from a live site (agent-browser) or a codebase
 loom extract --print-harvester           # the in-page harvester, for any other browser tool
 loom extract --from-harvest - --slug s   # tokens from that harvester's JSON on stdin
-loom init <slug> | loom import <path>    # a starter system with page layouts, or an existing token file
+loom init <slug> | loom import <path>    # a starter system with page layouts, or an existing DESIGN.md or token file
+curl -fsSL <raw-url> | loom import -     # a DESIGN.md from the web
+loom export [slug] --format design-md    # the system as a DESIGN.md on stdout, for a tool that reads one
 loom use <slug>                          # bind the current project to a system
 loom gallery <slug> <slug>...            # candidate systems side by side
 loom rename [--token] <old> <new>        # a system slug, or a token (--token --color-a --color-b)
-loom diff [slug] [--fresh <source>]      # non-destructive re-extract delta (--apply with approval)
+loom diff [slug] [--fresh <source>]      # non-destructive delta against a site, a token file or a newer DESIGN.md (--apply with approval)
 loom rules [slug] --json                 # merged Do/Don't rules
 loom new <kind> <name> [--system s] [--title t] [--label l] [--from file|-] [--project dir] [--force]
 loom check <id|file> --json              # the gate; uses the sidecar's system

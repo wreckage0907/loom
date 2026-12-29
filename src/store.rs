@@ -196,6 +196,11 @@ impl LoomStore {
         self.system_dir(slug).join("tokens.css")
     }
 
+    /// The DESIGN.md that the system was last imported or updated from.
+    pub fn imported_design_path(&self, slug: &str) -> PathBuf {
+        self.system_dir(slug).join("DESIGN.imported.md")
+    }
+
     pub fn tokens_json_path(&self, slug: &str) -> PathBuf {
         self.system_dir(slug).join("tokens.json")
     }

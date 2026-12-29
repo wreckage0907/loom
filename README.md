@@ -138,6 +138,7 @@ loom use app
 - **A contract agents can rely on.** Every command takes `--json`. Failures share one `{ok:false,error:{kind,exitCode,message,fix}}` envelope, and exit codes 0–4 mean the same thing everywhere.
 - **Any browser.** `loom extract --print-harvester` prints the in-page harvester, so Playwright, a DevTools console or an agent's own browser can do the harvest and pipe it back with `--from-harvest -`.
 - **Diffs before overwrites.** Re-extract a system later and `loom diff` shows what moved before anything changes.
+- **Reads and writes DESIGN.md.** `loom import DESIGN.md` makes a system from [the format](https://github.com/google-labs-code/design.md) that other design tools share, and `loom export <slug> --format design-md` prints one.
 - **Plain HTML.** Every artifact is one self-contained file. It opens anywhere, with no build step and no server.
 
 ## Documentation

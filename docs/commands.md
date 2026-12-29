@@ -14,9 +14,10 @@
 | `loom rules [slug]` | Render merged Do/Don't rules (read-only) |
 | `loom extract <url\|path>` | Harvest tokens from a live site, codebase, or saved harvest (`--dark`, `--code`, `--from-harvest <file\|->`, `--print-harvester`, `--viewport WxH`, `--wait ms`) |
 | `loom init [slug]` | Starter system with light and dark tokens, five [page recipes](components.md#page-recipes), a button, a text field and a style guide. A system folder that is already there is left alone |
-| `loom import <path>` | Copy a legacy `~/.design-studio` system or token file into the store |
+| `loom import <path\|->` | Make a system from a [DESIGN.md](#designmd), a tokens.css file or folder, or a legacy `~/.design-studio` system (`--slug`, `--name`). The source is never modified |
+| `loom export [slug] --format design-md` | Print the system as a [DESIGN.md](#designmd) on stdout |
 | `loom rename <old> <new>` | Rename a slug, or a token when `old` starts with `--` (`--token`, `--system`). A token is renamed in `tokens.css`, `tokens.json` and the recipes, or in none of them if a file cannot be written |
-| `loom diff [slug]` | Non-destructive re-extract delta (`--apply`, `--write-audit`) |
+| `loom diff [slug]` | Non-destructive re-extract delta. `--fresh` takes a tokens.css file or folder, harvest JSON, a [DESIGN.md](#designmd) or a URL (`--from-harvest`, `--apply`, `--write-audit`) |
 | `loom new <kind> <name>` | Create an `artboard`, `doc`, `diagram` or `other` artifact with a sidecar (`--title`, `--system`, `--label`, `--from`, `--project`, `--no-project`, `--force`, `--open`). See [Artifacts](#artifacts) |
 | `loom doctor` | Health check: config schemas, systems, bindings, external tools |
 | `loom completions <shell>` | Print a shell completion script |
@@ -46,6 +47,46 @@ loom open cand-b                       # inspect the rendered style guide
 `loom gallery` shows each candidate's mini palette strip, type specimen, and component preview on one page. `loom use` writes the binding to the global config; it never adds a file to the repo.
 
 `--dark` harvests the dark colour scheme and merges it into the system as a dark block, so run it after the light extract: `loom extract stripe.com --slug cand-a --dark`.
+
+## DESIGN.md
+
+[DESIGN.md](https://github.com/google-labs-code/design.md) is one markdown file with a design system's tokens as YAML and its guidance as prose. loom reads and writes version `alpha` of the format.
+
+```bash
+loom import path/to/DESIGN.md                    # the slug comes from the file's name, or --slug
+curl -fsSL <raw-url> | loom import -             # one on the web; loom has no HTTP client of its own
+loom diff <slug> --fresh path/to/DESIGN.md       # what moved in a newer version, before --apply
+loom export <slug> --format design-md > DESIGN.md
+```
+
+### What becomes what
+
+| DESIGN.md | loom |
+|---|---|
+| `colors.primary` | `--color-primary` |
+| `colors.light.ink`, `colors.dark.ink` | `--color-ink` in the light and in the dark theme |
+| `typography.body.fontSize` | `--text-body-size`, and in the same way `-family`, `-weight`, `-line-height`, `-letter-spacing`, `-feature` and `-variation` |
+| `rounded.md`, `spacing.md` | `--radius-md`, `--spacing-md` |
+| `motion.fast.duration` | `--motion-fast-duration`, and in the same way `-delay` and `-easing` |
+| `{colors.primary}` as a value | `var(--color-primary)`, where CSS gives it the same value in every theme, and the value itself elsewhere |
+| `name`, `description` (or the first paragraph of Overview) | `name`, `description` in `loom.yaml` |
+| The list items under Do's and Don'ts | Do and Don't rules, as guidance. loom never turns prose into a rule that `loom check` enforces; add `enforce` yourself |
+
+Groups inside a section join with a dash: `colors.surface.card` is `--color-surface-card`. loom adds `--spacing-0` and `--color-transparent` when the file has no zero or transparent, because the strict gate takes both only from a token.
+
+### What does not come through
+
+Nothing is dropped in silence. An import and a diff list on stderr, or under `notes` in `--json`, each value that loom could not use, with its path and the reason: a unit that the format does not allow, a reference to nothing, or a key that is not in the format. `components` in the JSON names the components in the file. A loom recipe is HTML and CSS, so somebody has to [build those](components.md) from their entries. The rest of the prose stays in `DESIGN.imported.md`, a copy of the file in the system's folder.
+
+An export lists the same way what the YAML has no place for. Shadows, breakpoints, computed values such as `clamp(…)`, and any token besides a color that changes with the theme are in the prose. So are the recipes, by title and summary. A rule with `enforce` keeps its text and loses its check. Only the system's own rules are in the file, not the global ones.
+
+A system that came from a DESIGN.md has the same tokens, themes and rules after an export and an import. In one from elsewhere the names can change, because an import names every token after its section: `--ink-gray-9` is exported as `colors.ink-gray-9` and comes back as `--color-ink-gray-9`.
+
+A file with no tokens in YAML is refused, and so is one that breaks the format: YAML that does not parse, or a section or a key that is there twice.
+
+### Update from a newer file
+
+`loom diff <slug> --fresh DESIGN.md` compares three versions: the file from the last import, the system as it is now, and the new file. A token or a rule that you changed in loom stays yours. The diff also covers the dark theme (`dark` in `--json`) and the rules (`rules.added` and `rules.removed`). `--apply` updates `tokens.css`, `tokens.json`, `DESIGN.imported.md`, and `loom.yaml` when rules changed. Comments in the files that it rewrites are not kept. In a system that did not come from a DESIGN.md, a diff only adds.
 
 ## Extract with any browser tool
 
