@@ -1,0 +1,12 @@
+.ui-button { box-sizing: border-box; padding: var(--space-3) var(--space-4); cursor: pointer;
+  border: var(--border-width-1) solid var(--color-primary); border-radius: var(--radius-1);
+  background: var(--color-primary); color: var(--color-primary-text);
+  font-family: var(--font-1); font-size: var(--type-2); font-weight: var(--font-weight-2); line-height: 1.2 }
+.ui-button:hover, .ui-button.is-hover {
+  background: color-mix(in srgb, var(--color-primary) 85%, var(--color-text)) }
+.ui-button-secondary { background: var(--color-surface); color: var(--color-text);
+  border-color: var(--color-muted) }
+.ui-button-secondary:hover, .ui-button-secondary.is-hover { background: var(--color-bg) }
+.ui-button:focus-visible, .ui-button.is-focus {
+  outline: var(--border-width-2) solid var(--color-primary); outline-offset: var(--border-width-2) }
+.ui-button:disabled { opacity: 0.5; cursor: not-allowed }

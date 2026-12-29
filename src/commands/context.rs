@@ -6,7 +6,7 @@ use serde::Serialize;
 use serde_json::json;
 
 use crate::config::{merge_for_system, SystemConfig};
-use crate::core::components::first_sentence;
+use crate::core::components::{first_sentence, ComponentSet, Level};
 use crate::core::styleguide::RuleDisplay;
 use crate::core::token_index::{compact, GroupValues, TokenGroup, TokenIndex};
 use crate::core::tokens::token_doc_to_json;
@@ -47,6 +47,9 @@ struct IndexOutput<'a> {
     system_dir: String,
     rules: Rules,
     tokens: Tokens<'a>,
+    /// Page layouts. A screen starts from one of them.
+    pages: Vec<Recipe<'a>>,
+    /// The parts that go inside a page.
     components: Vec<Recipe<'a>>,
     commands: Commands,
 }
@@ -82,6 +85,20 @@ struct Recipe<'a> {
     root: Option<&'a str>,
     /// First sentence of the summary: when to use it.
     rule: &'a str,
+}
+
+impl<'a> Recipe<'a> {
+    fn at(level: Level, recipes: Option<&'a ComponentSet>) -> Vec<Self> {
+        recipes
+            .into_iter()
+            .flat_map(|set| set.at(level))
+            .map(|recipe| Self {
+                name: &recipe.spec.name,
+                root: recipe.spec.root.as_deref(),
+                rule: first_sentence(&recipe.spec.summary),
+            })
+            .collect()
+    }
 }
 
 /// The commands that fetch the rest. They name the system, so they work from
@@ -153,15 +170,8 @@ fn index(store: &LoomStore, slug: &str, cfg: &SystemConfig, json: bool) -> Resul
                 })
                 .collect(),
         },
-        components: recipes
-            .iter()
-            .flat_map(|set| &set.components)
-            .map(|component| Recipe {
-                name: &component.spec.name,
-                root: component.spec.root.as_deref(),
-                rule: first_sentence(&component.spec.summary),
-            })
-            .collect(),
+        pages: Recipe::at(Level::Page, recipes.as_ref()),
+        components: Recipe::at(Level::Component, recipes.as_ref()),
         commands: Commands::new(slug),
     };
     if json {
@@ -193,12 +203,12 @@ fn print_index(out: &IndexOutput<'_>) {
         println!("- {} ({}): {names}", group.group, group.count);
     }
 
-    println!("## Components ({})", out.components.len());
-    if out.components.is_empty() {
-        println!("- none — tokens only");
-    }
-    for recipe in &out.components {
-        println!("{}", recipe_line(recipe.name, recipe.root, recipe.rule));
+    for (title, recipes) in [("Pages", &out.pages), ("Components", &out.components)] {
+        println!("## {title} ({})", recipes.len());
+        if recipes.is_empty() {
+            println!("- none");
+        }
+        print_recipes(recipes);
     }
 
     println!("## Next");
@@ -214,9 +224,11 @@ fn print_index(out: &IndexOutput<'_>) {
     }
 }
 
-fn recipe_line(name: &str, root: Option<&str>, rule: &str) -> String {
-    let root = root.map(|root| format!(" `.{root}`")).unwrap_or_default();
-    format!("- {name}{root} — {rule}")
+fn print_recipes(recipes: &[Recipe<'_>]) {
+    for Recipe { name, root, rule } in recipes {
+        let root = root.map(|root| format!(" `.{root}`")).unwrap_or_default();
+        println!("- {name}{root} — {rule}");
+    }
 }
 
 fn values(store: &LoomStore, slug: &str, wanted: &[String], json: bool) -> Result<()> {
@@ -379,19 +391,22 @@ fn full(store: &LoomStore, slug: &str, cfg: &SystemConfig, json: bool) -> Result
     render_rules_human("Do", &do_rules);
     render_rules_human("Don't", &dont_rules);
 
-    println!("## Components ({})", components.len());
-    if let Some(set) = component_set.as_ref().filter(|s| !s.components.is_empty()) {
+    let pages = Recipe::at(Level::Page, component_set.as_ref());
+    if !pages.is_empty() {
+        println!("## Pages ({})", pages.len());
+        println!("Start a screen from one of these layouts.");
+        print_recipes(&pages);
+    }
+    let parts = Recipe::at(Level::Component, component_set.as_ref());
+    println!("## Components ({})", parts.len());
+    if components.is_empty() {
+        println!("- none — tokens only");
+    } else {
         println!(
             "Reuse these recipes; don't rebuild them. `loom component <name>` prints one, \
              `loom component --css` the whole CSS bundle."
         );
-        for component in &set.components {
-            let spec = &component.spec;
-            let rule = first_sentence(&spec.summary);
-            println!("{}", recipe_line(&spec.name, spec.root.as_deref(), rule));
-        }
-    } else {
-        println!("- none — tokens only");
+        print_recipes(&parts);
     }
 
     println!("## Artifacts");

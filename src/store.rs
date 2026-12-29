@@ -70,6 +70,24 @@ pub fn validate_artifact_name(name: &str) -> Result<()> {
 /// Write `bytes` to `path` atomically (temp file in the parent dir + rename),
 /// creating parent directories as needed.
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
+    replace(stage(path, bytes)?, path)
+}
+
+/// Write files that belong together, in this order. All of them are staged
+/// before the first is replaced, so a folder that is not writable or a full
+/// disk leaves every file as it was.
+pub fn atomic_write_all(files: &[(PathBuf, String)]) -> Result<()> {
+    let staged = files
+        .iter()
+        .map(|(path, text)| Ok((stage(path, text.as_bytes())?, path)))
+        .collect::<Result<Vec<_>>>()?;
+    for (temp, path) in staged {
+        replace(temp, path)?;
+    }
+    Ok(())
+}
+
+fn stage(path: &Path, bytes: &[u8]) -> Result<tempfile::NamedTempFile> {
     let parent = path.parent().ok_or_else(|| {
         LoomError::usage(
             format!("cannot write `{}`: no parent directory", path.display()),
@@ -106,10 +124,14 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
             err,
         )
     })?;
+    Ok(temp)
+}
+
+fn replace(temp: tempfile::NamedTempFile, path: &Path) -> Result<()> {
     temp.persist(path).map_err(|err| {
         LoomError::io(
             format!("failed to replace `{}`", path.display()),
-            format!("Check permissions on `{}` and retry.", parent.display()),
+            format!("Check permissions on `{}` and retry.", path.display()),
             err.error,
         )
     })?;
@@ -1104,6 +1126,25 @@ mod tests {
             .filter(|e| e.file_name().to_string_lossy().contains(".tmp"))
             .collect();
         assert!(leftovers.is_empty());
+    }
+
+    #[test]
+    fn atomic_write_all_changes_nothing_when_one_file_cannot_be_written() {
+        let (_dir, store) = store();
+        let first = store.root().join("first.txt");
+        atomic_write(&first, b"before").unwrap();
+        let mut files = [
+            (first.clone(), "after".to_string()),
+            (first.join("inside-a-file.txt"), "after".to_string()),
+        ];
+        assert!(atomic_write_all(&files).is_err());
+        assert_eq!(fs::read_to_string(&first).unwrap(), "before");
+
+        files[1].0 = store.root().join("second.txt");
+        atomic_write_all(&files).unwrap();
+        for (path, text) in &files {
+            assert_eq!(&fs::read_to_string(path).unwrap(), text);
+        }
     }
 
     #[test]

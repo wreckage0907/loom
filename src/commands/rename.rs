@@ -1,11 +1,12 @@
 //! `loom rename` — rename a system slug or a CSS custom property.
 
 use std::fs;
+use std::path::PathBuf;
 
 use serde::Serialize;
 
 use crate::core::tokens::{
-    parse_tokens_css, rename_token_in_css, rename_token_in_json, token_doc_to_json,
+    parse_tokens_css, rename_token_in_css, rename_token_in_json, token_doc_to_json, token_name,
 };
 use crate::error::{LoomError, Result};
 use crate::output;
@@ -28,6 +29,36 @@ struct RenameOutput {
     path: String,
 }
 
+/// The recipe files that name the token, with the new name in place, and how
+/// often it occurred. The manifest counts too: its canvas is a token.
+fn renamed_recipes(
+    store: &LoomStore,
+    slug: &str,
+    old: &str,
+    new: &str,
+) -> Result<(Vec<(PathBuf, String)>, usize)> {
+    let Some(set) = store.load_components(slug)? else {
+        return Ok((Vec::new(), 0));
+    };
+    let dir = store.components_dir(slug);
+    let manifest = store.components_manifest_path(slug);
+    let text = common::read_text(&manifest, "components manifest")?;
+    let mut files = vec![(manifest, text)];
+    for recipe in set.components {
+        let name = &recipe.spec.name;
+        files.push((dir.join(format!("{name}.css")), recipe.css));
+        files.push((dir.join(format!("{name}.html")), recipe.html));
+    }
+    let mut total = 0;
+    files.retain_mut(|(_, text)| {
+        let (renamed, count) = rename_token_in_css(text, old, new);
+        *text = renamed;
+        total += count;
+        count > 0
+    });
+    Ok((files, total))
+}
+
 fn rename_token(
     store: &LoomStore,
     old: &str,
@@ -35,9 +66,16 @@ fn rename_token(
     system: Option<&str>,
     json: bool,
 ) -> Result<()> {
+    if token_name(new).is_none() {
+        return Err(LoomError::usage(
+            format!("`{new}` is not a token name"),
+            "Use letters, digits, `-` and `_` after `--`, such as `--color-brand`.",
+        ));
+    }
     let resolved = common::resolve(store, system)?;
     let slug = resolved.slug.clone();
-    store.load_system_config(&slug)?;
+    let cfg = store.load_system_config(&slug)?;
+    let global = store.load_global_config()?;
 
     let css = common::read_tokens_css(store, &slug)?;
     if css.trim().is_empty() {
@@ -55,6 +93,9 @@ fn rename_token(
         ));
     }
 
+    // Read before anything is written, so a broken manifest changes nothing.
+    let (mut files, recipe_count) = renamed_recipes(store, &slug, old, new)?;
+
     let mut json_count = 0;
     let tokens_json_path = store.tokens_json_path(&slug);
     let json_value = match common::read_optional(&tokens_json_path, "tokens.json")? {
@@ -67,15 +108,13 @@ fn rename_token(
         None => token_doc_to_json(&parse_tokens_css(&new_css)),
     };
 
-    common::write_tokens_files(store, &slug, &new_css, Some(json_value))?;
-    let guide = common::write_style_guide(
-        store,
-        &slug,
-        &store.load_system_config(&slug)?,
-        &store.load_global_config()?,
-    )?;
+    // The old name is looked up in tokens.css. It goes last, so a rename that
+    // stops partway can be run again.
+    files.extend(common::tokens_files(store, &slug, &new_css, &json_value)?);
+    store::atomic_write_all(&files)?;
+    let guide = common::write_style_guide(store, &slug, &cfg, &global)?;
 
-    let replacements = css_count + json_count;
+    let replacements = css_count + json_count + recipe_count;
     if json {
         output::print_json(&RenameOutput {
             mode: "token".to_string(),

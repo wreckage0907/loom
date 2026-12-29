@@ -5,17 +5,17 @@
 | `loom` | TTY: the two-pane artifact menu (`/` fuzzy search, `e` expand, `Enter` opens in the browser) · non-TTY: compact snapshot with per-kind counts (`categories` in `--json`) |
 | `loom list` | Systems with token counts, source, age, and the bound marker. `--kind <all\|system\|artboard\|doc\|diagram\|other>` or `--project <dir>` lists the artifact menu instead |
 | `loom show [slug]` | Deep view: metadata, provenance, settings, rules, artifact check status |
-| `loom context [slug]` | **Read this first:** a short index with the rules, token names by role, recipes, and the commands that fetch the rest. `--tokens <group,…>` prints the values of those groups, `--full` everything at once. See the [agent contract](agent-contract.md#read-the-system-then-build) |
-| `loom component [name]` | List the system's component recipes, print one (`--css`, `--html`), or `--css` alone for the whole bundle |
+| `loom context [slug]` | **Read this first:** a short index with the rules, token names by role, page layouts, components, and the commands that fetch the rest. `--tokens <group,…>` prints the values of those groups, `--full` everything at once. See the [agent contract](agent-contract.md#read-the-system-then-build) |
+| `loom component [name]` | List the system's recipes, page layouts first, print one (`--css`, `--html`), or `--css` alone for the whole bundle |
 | `loom open [slug\|kind/name\|file]` | Render-if-stale and open the style guide, or open an artifact by id or path in the default browser (`--no-open`, `--regenerate`) |
 | `loom gallery [slugs…]` | One side-by-side candidate comparison page in the browser |
 | `loom use <slug>` | Bind the current directory (or `--dir`) to a system |
 | `loom check <file\|kind/name>` | Strict purity gate: token pools + YAML deterministic rules (`--lenient` / `--strict`). A stored artifact is checked against the system in its sidecar |
 | `loom rules [slug]` | Render merged Do/Don't rules (read-only) |
 | `loom extract <url\|path>` | Harvest tokens from a live site, codebase, or saved harvest (`--dark`, `--code`, `--from-harvest <file\|->`, `--print-harvester`, `--viewport WxH`, `--wait ms`) |
-| `loom init [slug]` | Blank starter system with tokens + style guide |
+| `loom init [slug]` | Starter system with light and dark tokens, five [page recipes](components.md#page-recipes), a button, a text field and a style guide. A system folder that is already there is left alone |
 | `loom import <path>` | Copy a legacy `~/.design-studio` system or token file into the store |
-| `loom rename <old> <new>` | Rename a slug, or a token when `old` starts with `--` (`--token`, `--system`) |
+| `loom rename <old> <new>` | Rename a slug, or a token when `old` starts with `--` (`--token`, `--system`). A token is renamed in `tokens.css`, `tokens.json` and the recipes, or in none of them if a file cannot be written |
 | `loom diff [slug]` | Non-destructive re-extract delta (`--apply`, `--write-audit`) |
 | `loom new <kind> <name>` | Create an `artboard`, `doc`, `diagram` or `other` artifact with a sidecar (`--title`, `--system`, `--label`, `--from`, `--project`, `--no-project`, `--force`, `--open`). See [Artifacts](#artifacts) |
 | `loom doctor` | Health check: config schemas, systems, bindings, external tools |

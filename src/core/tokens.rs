@@ -823,6 +823,12 @@ pub fn merge_dark_tokens_css(existing_light_css: &str, dark_agg: &AggregatedToke
     }
 }
 
+/// `name` with its leading `--`, or `None` when it cannot name a token.
+pub fn token_name(name: &str) -> Option<String> {
+    let name = normalize_token_name(name);
+    crate::core::styleguide::is_safe_var_name(&name).then_some(name)
+}
+
 fn normalize_token_name(name: &str) -> String {
     let trimmed = name.trim();
     if let Some(rest) = trimmed.strip_prefix("--") {

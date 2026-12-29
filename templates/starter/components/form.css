@@ -1,0 +1,4 @@
+.ui-form { display: grid; gap: var(--space-4); margin: 0 0 var(--space-5) }
+.ui-form-pair { display: flex; flex-wrap: wrap; gap: var(--space-4) }
+.ui-form-pair > * { flex: 1 1 var(--width-1) }
+.ui-form-actions { display: flex; flex-wrap: wrap; gap: var(--space-3); margin-top: var(--space-2) }

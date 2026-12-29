@@ -1,0 +1,58 @@
+# Recipes of the starter system: five page layouts and the two parts they use.
+# Every value is a token from tokens.css. Edit them to fit the product.
+version: 1
+prefix: ui
+canvas: --color-bg
+components:
+  - name: page-shell
+    level: page
+    title: Page shell
+    summary: "Start every screen here: navigation and one main column. The navigation sits above the content on a phone and beside it on a desktop."
+    root: ui-shell
+    notes:
+      - "Put a page header in .ui-shell-main, then a list, a form or an empty state. Each is its own recipe, and so is the button in the example."
+      - "The layout follows the width of the shell, not of the window, so a phone frame on a wide board gets the phone layout."
+      - "In an app, make .ui-shell-main the page's <main> and give html and body a height of 100%."
+  - name: page-header
+    level: page
+    title: Page header
+    summary: "Use once at the top of the main column: the page title, one line of context and at most one main action. The action moves below the title when they do not fit side by side."
+    root: ui-header
+    notes:
+      - "In an app, the title is the page's h1."
+      - "The action is the button recipe."
+  - name: list
+    level: page
+    title: List
+    summary: "Use for a page of similar items, one row each. Repeat the section for each group and leave the title out when there is only one."
+    root: ui-list
+    notes:
+      - "The end slot holds one short status, amount or button."
+  - name: form
+    level: page
+    title: Form
+    summary: "Use for a page that creates or edits one thing: fields in one column, then the actions. A pair puts two short fields side by side where there is room."
+    root: ui-form
+    notes:
+      - "Fields are the text-field recipe and actions are the button recipe."
+      - "Name the main action after what it does (Save task), and put it first."
+  - name: empty-state
+    level: page
+    title: Empty state
+    summary: "Use in place of a list that has no items: what belongs here and the one action that adds it."
+    root: ui-empty
+    notes:
+      - "The action is the button recipe."
+  - name: button
+    title: Button
+    summary: "Use for every action: primary for the main one, secondary beside it. Show one primary button per screen."
+    root: ui-button
+    variants: [primary, secondary]
+    states: [hover, focus, disabled]
+  - name: text-field
+    title: Text field
+    summary: "Use for one line of typed text, with its label above and an optional hint below."
+    root: ui-field
+    states: [focus, disabled]
+    notes:
+      - "The label wraps the input, so it needs no id."

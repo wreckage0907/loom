@@ -14,8 +14,8 @@
     ├── tokens.css                 # canonical custom properties (light + dark)
     ├── tokens.json                # machine index (values, categories, frequencies)
     ├── style-guide.html           # rendered style guide
-    ├── components/                # optional component recipes (see below)
-    │   ├── components.yaml        #   manifest: name, rule, real import, variants…
+    ├── components/                # optional page and component recipes
+    │   ├── components.yaml        #   manifest: name, level, rule, real import, variants…
     │   ├── <name>.css             #   recipe CSS, token values only
     │   └── <name>.html            #   specimen: every variant × size × state
     ├── screenshot.png             # provenance capture from extract

@@ -1,0 +1,26 @@
+/* The shell is a query container: its layout follows its own width. */
+.ui-shell { container: ui-shell / inline-size; display: grid; min-height: 100%;
+  background: var(--color-bg); color: var(--color-text);
+  font-family: var(--font-1); font-size: var(--type-2); line-height: 1.4 }
+.ui-shell-layout { display: grid; grid-template-rows: auto 1fr; min-width: 0 }
+.ui-shell-nav { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1);
+  padding: var(--space-2) var(--space-4); background: var(--color-surface);
+  border-bottom: var(--border-width-1) solid var(--color-border) }
+.ui-shell-brand { margin-right: var(--space-2); font-size: var(--type-3);
+  font-weight: var(--font-weight-2) }
+.ui-shell-link { padding: var(--space-3) var(--space-2); border-radius: var(--radius-1);
+  color: var(--color-muted); text-decoration: none }
+.ui-shell-link:hover, .ui-shell-link.is-hover { background: var(--color-bg); color: var(--color-text) }
+.ui-shell-link:focus-visible, .ui-shell-link.is-focus {
+  outline: var(--border-width-2) solid var(--color-primary) }
+.ui-shell-link[aria-current="page"] { color: var(--color-primary); font-weight: var(--font-weight-2) }
+.ui-shell-main { box-sizing: border-box; width: 100%; min-width: 0; max-width: var(--width-2);
+  margin: 0 auto; padding: var(--space-4) }
+@container ui-shell (min-width: 768px) {
+  .ui-shell-layout { grid-template-rows: 1fr; grid-template-columns: var(--width-1) 1fr }
+  .ui-shell-nav { flex-flow: column; align-items: stretch; padding: var(--space-5) var(--space-3);
+    border-bottom: 0; border-right: var(--border-width-1) solid var(--color-border) }
+  .ui-shell-brand { margin: 0; padding: 0 var(--space-3) var(--space-3) }
+  .ui-shell-link { padding: var(--space-2) var(--space-3) }
+  .ui-shell-main { padding: var(--space-6) }
+}

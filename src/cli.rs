@@ -52,7 +52,7 @@ pub enum Command {
     #[command(
         long_about = "A short index of a system for an agent to read first: the description, the \
                       merged Do/Don't rules, every token name grouped by role, one line per \
-                      component recipe, and the commands that fetch the rest.\n\n\
+                      page layout and component, and the commands that fetch the rest.\n\n\
                       `--a-{b,c}` stands for the names `--a-b` and `--a-c`. Fetch values with \
                       `--tokens <group>`, a recipe with `loom component <name>`."
     )]
@@ -157,7 +157,7 @@ pub enum Command {
         wait: Option<u64>,
     },
 
-    /// Create a starter system with a clean tokens.css + style guide.
+    /// Create a starter system: light and dark tokens, page layouts and a style guide.
     Init {
         /// System slug (defaults to a slug derived from the current directory).
         slug: Option<String>,
@@ -231,9 +231,9 @@ pub enum Command {
     /// List a system's component recipes, or print one (`--css`/`--html` for raw files).
     #[command(
         long_about = "Component recipes are plain HTML/CSS copies of a system's real \
-                      components, built only from its tokens. With no name, list them; with a \
-                      name, print one recipe. `--css` with no name prints every recipe's CSS as \
-                      one bundle to paste into an artifact's <style>."
+                      components and page layouts, built only from its tokens. With no name, \
+                      list them; with a name, print one recipe. `--css` with no name prints \
+                      every recipe's CSS as one bundle to paste into an artifact's <style>."
     )]
     Component {
         /// Component name (omit to list every recipe).

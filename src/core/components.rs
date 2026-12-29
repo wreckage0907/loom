@@ -58,11 +58,38 @@ pub struct ComponentSource {
     pub git_ref: Option<String>,
 }
 
+/// What a recipe is for. An agent starts a screen from a page recipe and fills
+/// it with components.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Level {
+    /// A part inside a page, such as a button.
+    #[default]
+    Component,
+    /// The page around the parts, such as a shell, a header or a form.
+    Page,
+}
+
+impl Level {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Component => "component",
+            Self::Page => "page",
+        }
+    }
+
+    fn is_component(&self) -> bool {
+        *self == Self::Component
+    }
+}
+
 /// One recipe's metadata. Files are `<name>.css` and `<name>.html`.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ComponentSpec {
     pub name: String,
+    #[serde(default, skip_serializing_if = "Level::is_component")]
+    pub level: Level,
     pub title: String,
     /// The first sentence is the rule an agent reads before using it.
     pub summary: String,
@@ -113,6 +140,13 @@ impl ComponentSet {
             .iter()
             .map(|c| c.spec.name.as_str())
             .collect()
+    }
+
+    /// The recipes of one level, in manifest order.
+    pub fn at(&self, level: Level) -> impl Iterator<Item = &Component> {
+        self.components
+            .iter()
+            .filter(move |c| c.spec.level == level)
     }
 
     /// All recipe CSS in manifest order, each block headed by its name.

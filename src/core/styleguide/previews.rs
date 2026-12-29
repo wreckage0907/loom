@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 use super::{esc, is_safe_var_name, sanitize_style_payload, Themes};
-use crate::core::components::ComponentSet;
+use crate::core::components::{ComponentSet, Level};
 use crate::core::css_lexer::lex_css;
 use crate::core::tokens::{walk_tokens_css, TokenDocument, TokenStep, TokenTheme};
 
@@ -126,6 +126,15 @@ pub(super) fn render_recipes(set: &ComponentSet, doc: &TokenDocument, slug: &str
             .map(|root| format!(r#"<code class="sg-comp-root">.{}</code>"#, esc(root)))
             .unwrap_or_default();
 
+        // Beside its name, a page would be too narrow for its desktop layout.
+        let (class, tag) = match spec.level {
+            Level::Page => (
+                "sg-comp sg-comp-page",
+                "<span class=\"sg-meta\">Page</span>",
+            ),
+            Level::Component => ("sg-comp", ""),
+        };
+
         let mut facts = String::new();
         for (label, values) in [
             ("variants", &spec.variants),
@@ -166,7 +175,7 @@ pub(super) fn render_recipes(set: &ComponentSet, doc: &TokenDocument, slug: &str
 
         let _ = writeln!(
             html,
-            r#"<article class="sg-comp" id="component-{name}" tabindex="-1"><div class="sg-comp-head"><h3 class="sg-comp-title">{title}</h3>{root}</div>
+            r#"<article class="{class}" id="component-{name}" tabindex="-1"><div class="sg-comp-head"><h3 class="sg-comp-title">{title}</h3>{tag}{root}</div>
 {preview}
 {specimen}
 </div></div>

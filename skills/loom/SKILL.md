@@ -33,7 +33,8 @@ The binary is the source of truth: `loom <command> --help` beats anything writte
 - Pass `--json` on every call. Failures arrive on stdout as `{"ok":false,"error":{"kind","exitCode","message","fix"}}`; act on `fix`.
 - Exit codes: `0` ok · `1` check or rule violation · `2` usage, YAML or config · `3` missing system, file or binding · `4` external tool (`agent-browser`, opening the browser).
 - Resolve a system with `--system <slug>`, `LOOM_SYSTEM`, or the project binding made by `loom use <slug>`.
-- **On-system pages:** run `loom context --json` before writing HTML. It is a short index: the rules, every token name grouped by role, one line per recipe, and the commands that fetch more. Then fetch only what the page needs: values with `loom context --tokens <group>,<group> --json`, a recipe with `loom component <name> --json`. Use only the system's tokens and reuse its recipes. Gate the page with `loom check <id> --json` until it exits `0`.
+- **On-system pages:** run `loom context --json` before writing HTML. It is a short index: the rules, every token name grouped by role, one line per page layout (`pages`) and per component (`components`), and the commands that fetch more. Then fetch only what the page needs: values with `loom context --tokens <group>,<group> --json`, a recipe with `loom component <name> --json`. Use only the system's tokens and reuse its recipes. Gate the page with `loom check <id> --json` until it exits `0`.
+- **Start a screen from a page recipe.** Pick the shell from `pages`, fetch it, and put a header and a list, form or empty state inside. Don't invent margins, widths or headers. When `pages` is empty or nothing in it fits, build the layout from the system's tokens, mark it `/* gap: no page recipe for a split view */` and name it in the legend.
 - **Token names in the index** use shell braces: `--ink-{red,gray}-{1,2}` stands for four real tokens. Write the full name in CSS (`var(--ink-red-1)`), never the braces. In the values, `dark` lists only what the dark theme changes, and `scoped` holds values that apply only under the condition or class it names. A page with no system (a plain doc or diagram) is not gated.
 - **Plain HTML, zero build:** start with `<!doctype html>` and paint an explicit background. Use inline CSS and inline SVG only, with no CDNs, external scripts or web fonts. Put `box-sizing: border-box` everywhere and `min-width: 0` on grid and flex children.
 - **Where the system is silent, say so.** Declare every invented value as `/* gap: why */` and echo it in the page's visible legend. `loom check` enforces this.
@@ -47,7 +48,7 @@ The binary is the source of truth: `loom <command> --help` beats anything writte
 Authoring is not done until the gate says so.
 
 1. Read the index, `loom context --json` (on-system pages). Its rules are the merged ones, so there is no need to run `loom rules` as well. Scaffold with `loom new ... --json`.
-2. Fetch the token groups and recipes the page needs, and write the page from them.
+2. Fetch the page recipe, the components and the token groups the page needs, and write the page from them.
 3. Run `loom check <id> --json` until it exits `0`. Every violation carries a `fix`; apply it and check again.
 4. A page with no system is not gated. Still open it once at a narrow and a wide width when a browser is available.
 5. Report the artifact id and the check verdict. Never call a page done from a draft, a screenshot, or an opinion.
@@ -71,14 +72,14 @@ Pick the recipe for the request, then read its reference before starting.
 ## Commands
 
 ```bash
-loom context [slug] --json               # the index: rules, token names, recipes. Read before on-system HTML
+loom context [slug] --json               # the index: rules, token names, page layouts, components. Read before on-system HTML
 loom context [slug] --tokens <group,...> --json   # values of those groups: light, dark overrides, notes
 loom context [slug] --full --json        # everything at once; can pass 300 KB, so only for scripts
-loom component [name] [--css|--html]     # list recipes, print one, or the whole CSS bundle
+loom component [name] [--css|--html]     # list page layouts and components, print one, or the whole CSS bundle
 loom extract <url|path> --slug <slug>    # tokens from a live site (agent-browser) or a codebase
 loom extract --print-harvester           # the in-page harvester, for any other browser tool
 loom extract --from-harvest - --slug s   # tokens from that harvester's JSON on stdin
-loom init <slug> | loom import <path>    # a starter system, or an existing token file
+loom init <slug> | loom import <path>    # a starter system with page layouts, or an existing token file
 loom use <slug>                          # bind the current project to a system
 loom gallery <slug> <slug>...            # candidate systems side by side
 loom rename [--token] <old> <new>        # a system slug, or a token (--token --color-a --color-b)
