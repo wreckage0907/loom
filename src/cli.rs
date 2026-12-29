@@ -48,10 +48,28 @@ pub enum Command {
         slug: Option<String>,
     },
 
-    /// Agent payload: tokens + merged Do/Don't rules + artifacts in one response.
+    /// Agent index: rules, token names by role, recipes, and how to fetch the rest.
+    #[command(
+        long_about = "A short index of a system for an agent to read first: the description, the \
+                      merged Do/Don't rules, every token name grouped by role, one line per \
+                      component recipe, and the commands that fetch the rest.\n\n\
+                      `--a-{b,c}` stands for the names `--a-b` and `--a-c`. Fetch values with \
+                      `--tokens <group>`, a recipe with `loom component <name>`."
+    )]
     Context {
         /// System slug (defaults to the bound system for the current directory).
         slug: Option<String>,
+        /// Print the values of these token groups, separated by commas (`spacing,color-text`).
+        #[arg(
+            long,
+            value_name = "GROUP",
+            value_delimiter = ',',
+            conflicts_with = "full"
+        )]
+        tokens: Vec<String>,
+        /// Print everything at once: all token data, settings, recipe details and artifacts.
+        #[arg(long)]
+        full: bool,
     },
 
     /// Open the style guide (or a single artifact file) in the browser.

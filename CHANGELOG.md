@@ -5,6 +5,7 @@ All notable changes to loom. Format: [Keep a Changelog](https://keepachangelog.c
 ## [Unreleased]
 
 ### Added
+- `loom context --tokens <group>[,<group>]` returns the values of the token groups a task needs. Each group has its light values, only the dark values that differ, the comments beside the tokens, and separately any value that applies only under a media query or a class (#39).
 - The guide has a section for each scale: Typography, Spacing, Corner radius, Shadows, Breakpoints and Motion. Each token has its name and raw value beside a sample (Motion is text only), and sidebar search finds it. Type sizes use the family, weight and line height the system pairs with them, and a token that changes with the theme shows each value beside its own sample. Values Loom cannot draw say why. Sections without tokens are left out, and `#spacing` and `#elevation` links still open the right place (#56).
 - The guide's Components section lists each recipe by name beside its examples, with guidance, code and a copyable `loom component` command under **Guidance and code**. A Preview theme control switches the examples without changing the guide's own theme, and sidebar search finds components. Systems with one theme or no recipes are labeled as such (#55).
 - The offline guide compares light and dark colors by token name. Search for a color to jump to its row and copy its name or CSS value. Unresolved aliases and colors Loom cannot draw are flagged instead of shown as an empty swatch (#54).
@@ -16,6 +17,7 @@ All notable changes to loom. Format: [Keep a Changelog](https://keepachangelog.c
 - `loom check` gates colors and lengths written by inline `<script>` style assignments, `setProperty`, `cssText` and `setAttribute('style', …)` by turning each whole-value string literal into a declaration checked like CSS; unrelated strings, comments and regex literals that only mention `.style` are not flagged, while concatenations, runtime-built values and template literals remain untraced (#14).
 
 ### Changed
+- **Breaking:** `loom context` returns a short index instead of every token twice: the description, the rules, all token names grouped by role, one line per recipe, and the commands that fetch the rest. A system with 1,000 tokens and 13 recipes goes from 335 KB to 14 KB. Pass `--full` for the earlier output, which has not changed. In the new default `tokens` holds names instead of values, a rule is `{id, text, enforced}`, a recipe is `{name, root, rule}`, and `tokensCss`, `artifacts`, `boundDirs`, `provenance`, `viewer`, `check` and the paths other than `systemDir` are only in `--full` (#39).
 - `docs/development.md` is now the full verification reference: the layers, the test map, determinism rules, CI jobs, optional deep checks, the core purity contract and troubleshooting.
 - `AGENTS.md` names the cheapest check for each kind of change, defines what is deliberately not used, and requires the verifier's output as evidence.
 - The loom skill gained a gate-first verification loop; its evaluation rubric no longer names a nonexistent `evaluate` command and writes reports as doc artifacts under the current store paths.

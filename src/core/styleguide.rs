@@ -14,20 +14,22 @@
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
+use serde::Serialize;
+
 use crate::core::components::ComponentSet;
 use crate::core::css_lexer::lex_css;
 use crate::core::normalize::{extract_colors, extract_lengths, PX_PER_EM};
 use crate::core::tokens::{CssToken, TokenDocument};
 
 mod foundations;
-mod palette;
+pub(super) mod palette;
 mod previews;
-mod scales;
+pub(super) mod scales;
 
 use scales::{entries, Entry, Kind};
 
-/// A Do/Don't rule as it should appear in the browser.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+/// A Do/Don't rule as the guide and the agent index show it.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
 pub struct RuleDisplay {
     pub id: String,
     pub text: String,

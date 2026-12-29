@@ -146,9 +146,285 @@ fn init_list_show_context_and_binding_flow() {
         "{global}"
     );
 
-    let context = ws.success_json(&["context", "--json"]);
+    let context = ws.success_json(&["context", "--full", "--json"]);
     assert_eq!(context["slug"], "demo");
     assert!(!context["boundDirs"].as_array().unwrap().is_empty());
+}
+
+/// A thousand tokens named as real systems name them: roles and ramps, a type
+/// scale, and names of one component each, which share no pattern.
+fn thousand_tokens() -> (String, Vec<String>) {
+    let hues = [
+        "gray", "red", "orange", "amber", "yellow", "green", "teal", "cyan", "blue", "violet",
+        "purple", "pink",
+    ];
+    let mut colors: Vec<String> = Vec::new();
+    for hue in hues {
+        for role in ["surface", "ink", "outline"] {
+            colors.extend((1..=10).map(|step| format!("--{role}-{hue}-{step}")));
+        }
+        colors.extend((1..=11).map(|step| format!("--{hue}-{step}00")));
+    }
+    let mut names = colors.clone();
+    for size in [
+        "2xs", "xs", "sm", "base", "lg", "xl", "2xl", "3xl", "4xl", "5xl",
+    ] {
+        for part in ["size", "line-height", "tracking", "bold-tracking"] {
+            names.push(format!("--text-{size}-{part}"));
+        }
+    }
+    names.extend((0..40).map(|step| format!("--space-{step}")));
+    names.extend((0..12).map(|step| format!("--radius-{step}")));
+    names.extend(["sm", "md", "lg", "xl"].map(|size| format!("--screen-{size}")));
+    for number in names.len()..1000 {
+        let part = ["button", "menu", "dialog", "tab", "card-header"][number % 5];
+        let what = ["pad", "indent", "offset-y", "max-width"][number % 4];
+        names.push(format!(
+            "--{part}-{}{what}-{number}",
+            ["", "inner-"][number % 2]
+        ));
+    }
+    let declare = |names: &[String], value: &str| -> String {
+        names
+            .iter()
+            .map(|name| format!("  {name}: {value};\n"))
+            .collect()
+    };
+    let (light, sizes) = names.split_at(colors.len());
+    let css = format!(
+        ":root {{\n{}{}}}\n[data-theme=\"dark\"] {{\n{}}}\n",
+        declare(light, "#f4f5f6"),
+        declare(sizes, "12px"),
+        declare(&colors[..360], "#101112"),
+    );
+    (css, names)
+}
+
+/// Run a command as the index prints it, from an unbound directory.
+fn follow(ws: &Workspace, command: &str) -> Value {
+    let args: Vec<&str> = command.split(' ').skip(1).collect();
+    ws.success_json(&args)
+}
+
+fn keys(value: &Value) -> Vec<String> {
+    let object = value.as_object().expect("a JSON object");
+    object.keys().cloned().collect()
+}
+
+#[test]
+fn context_is_a_short_index_that_reaches_every_token_and_recipe() {
+    let ws = Workspace::new();
+    ws.init("big");
+    let (css, mut names) = thousand_tokens();
+    // Edited by hand, and without the machine index that `init` wrote.
+    fs::write(ws.system_dir("big").join("tokens.css"), css).unwrap();
+    fs::remove_file(ws.system_dir("big").join("tokens.json")).unwrap();
+    let rule = "Pair a step-2 surface with a step-7 ink of the same hue, fully rounded, in 12px medium text.";
+    let mut config = read(ws.system_dir("big").join("loom.yaml"));
+    config.truncate(config.find("rules:").expect("init writes rules"));
+    config.push_str("rules:\n  do:\n");
+    for number in 0..20 {
+        config.push_str(&format!(
+            "    - id: rule-{number}\n      text: \"{rule}\"\n"
+        ));
+    }
+    fs::write(ws.system_dir("big").join("loom.yaml"), config).unwrap();
+    let recipes: Vec<String> = (0..13).map(|number| format!("part-{number}")).collect();
+    let mut manifest = String::from("version: 1\ncomponents:\n");
+    let mut files = Vec::new();
+    for name in &recipes {
+        manifest.push_str(&format!(
+            "  - name: {name}\n    title: Part\n    root: big-{name}\n    summary: \"{} Then much more detail.\"\n    notes: [\"{rule}\"]\n",
+            "A clickable element that runs an action, submits a form or opens a link: solid for the main action, subtle beside it."
+        ));
+        files.push((
+            format!("{name}.css"),
+            format!(".big-{name} {{ color: red }}"),
+        ));
+        files.push((
+            format!("{name}.html"),
+            format!("<i class=\"big-{name}\"></i>"),
+        ));
+    }
+    let files: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(n, b)| (n.as_str(), b.as_str()))
+        .collect();
+    write_components(&ws, "big", &manifest, &files);
+
+    let assert = ws.run(&["context", "big", "--json"]).assert().success();
+    let stdout = &assert.get_output().stdout;
+    assert!(stdout.len() <= 25_000, "{} bytes", stdout.len());
+    let index = parse_json(stdout);
+    assert_eq!(index["tokens"]["count"], 1000);
+    assert_eq!(index["tokens"]["darkOverrides"], 360);
+    assert_eq!(index["rules"]["do"].as_array().unwrap().len(), 21);
+    assert_eq!(index["rules"]["do"][1]["text"], rule);
+    assert_eq!(index["rules"]["do"][1]["enforced"], false);
+
+    let groups = index["tokens"]["groups"].as_array().unwrap();
+    let ids: Vec<&str> = groups
+        .iter()
+        .map(|g| g["group"].as_str().unwrap())
+        .collect();
+    let fetch = index["commands"]["tokens"].as_str().unwrap();
+    let mut reached = Vec::new();
+    for group in groups {
+        let id = group["group"].as_str().unwrap();
+        let fetched = follow(&ws, &fetch.replace("<group>[,<group>]", id));
+        let light = keys(&fetched["groups"][0]["light"]);
+        assert_eq!(group["count"], light.len(), "{id}");
+        reached.extend(light);
+    }
+    reached.sort();
+    names.sort();
+    assert_eq!(reached, names);
+    // Several groups in one call hold the same as one call each.
+    let all = follow(&ws, &fetch.replace("<group>[,<group>]", &ids.join(",")));
+    assert_eq!(all["groups"].as_array().unwrap().len(), ids.len());
+
+    let listed = index["components"].as_array().unwrap();
+    assert_eq!(listed.len(), recipes.len());
+    for (listed, name) in listed.iter().zip(&recipes) {
+        assert_eq!(listed["name"], **name);
+        assert!(listed["rule"].as_str().unwrap().ends_with("beside it."));
+        let command = index["commands"]["component"].as_str().unwrap();
+        let recipe = follow(&ws, &command.replace("<name>", name));
+        assert!(recipe["css"].as_str().unwrap().contains(&**name));
+    }
+    let full = follow(&ws, index["commands"]["full"].as_str().unwrap());
+    assert_eq!(full["tokens"]["lightMap"].as_object().unwrap().len(), 1000);
+    follow(&ws, index["commands"]["rules"].as_str().unwrap());
+}
+
+#[test]
+fn context_tokens_returns_each_value_once_from_the_current_css() {
+    let ws = Workspace::new();
+    ws.init("demo");
+    // tokens.json still holds the starter tokens, so it must not be the source.
+    fs::write(
+        ws.system_dir("demo").join("tokens.css"),
+        ":root { --color-bg: #fff; /* page */ --color-text: #111; --space-page: 16px; }\n\
+         [data-theme=\"dark\"] { --color-bg: #000; --color-text: #111; }\n\
+         @media (min-width: 900px) { :root { --space-page: 32px; } }\n",
+    )
+    .unwrap();
+
+    let index = ws.success_json(&["context", "demo", "--json"]);
+    assert_eq!(index["tokens"]["count"], 3);
+    assert_eq!(index["tokens"]["darkOverrides"], 1);
+    assert_eq!(index["components"], serde_json::json!([]), "tokens only");
+
+    let wanted = "spacing, color-surface,spacing";
+    let values = ws.success_json(&["context", "demo", "--tokens", wanted, "--json"]);
+    assert_eq!(
+        values["groups"],
+        serde_json::json!([
+            {
+                "group": "spacing",
+                "light": { "--space-page": "16px" },
+                "dark": {},
+                "scoped": [{
+                    "scope": "@media (min-width: 900px) :root",
+                    "values": { "--space-page": "32px" }
+                }]
+            },
+            {
+                "group": "color-surface",
+                "light": { "--color-bg": "#fff" },
+                "dark": { "--color-bg": "#000" },
+                "notes": { "--color-bg": "page" }
+            }
+        ])
+    );
+    let text = ws.success_json(&["context", "demo", "--tokens", "color-text", "--json"]);
+    assert_eq!(text["groups"][0]["dark"], serde_json::json!({}));
+
+    let human = ws.run(&["context", "demo", "--tokens", "color-surface"]);
+    let human = { human }.assert().success();
+    assert_eq!(
+        String::from_utf8_lossy(&human.get_output().stdout),
+        "# demo · color-surface\n--color-bg: #fff\n## dark\n--color-bg: #000\n## notes\n--color-bg: page\n"
+    );
+
+    let unknown = ws
+        .run(&["context", "demo", "--tokens", "spacing,nope", "--json"])
+        .assert()
+        .code(3);
+    let error = parse_json(&unknown.get_output().stdout);
+    assert_eq!(error["error"]["kind"], "not_found");
+    let fix = error["error"]["fix"].as_str().unwrap();
+    assert!(fix.contains("color-surface, color-text, spacing"), "{fix}");
+    ws.run(&["context", "demo", "--tokens", "spacing", "--full"])
+        .assert()
+        .code(2);
+    let trailing = ws.success_json(&["context", "demo", "--tokens", "spacing,", "--json"]);
+    assert_eq!(trailing["groups"].as_array().unwrap().len(), 1);
+    let empty = ws
+        .run(&["context", "demo", "--tokens", " ,", "--json"])
+        .assert()
+        .code(2);
+    let error = parse_json(&empty.get_output().stdout);
+    let fix = error["error"]["fix"].as_str().unwrap();
+    assert!(fix.contains("color-surface, color-text, spacing"), "{fix}");
+
+    fs::remove_file(ws.system_dir("demo").join("tokens.css")).unwrap();
+    let index = ws.success_json(&["context", "demo", "--json"]);
+    assert_eq!(index["tokens"]["groups"], serde_json::json!([]));
+    ws.run(&["context", "demo", "--tokens", "spacing"])
+        .assert()
+        .code(3);
+}
+
+#[test]
+fn context_full_keeps_the_earlier_payload() {
+    let ws = Workspace::new();
+    demo_with_button(&ws);
+    let full = ws.success_json(&["context", "--full", "--json"]);
+    assert_eq!(
+        keys(&full),
+        [
+            "artifacts",
+            "boundDirs",
+            "check",
+            "components",
+            "componentsDir",
+            "description",
+            "name",
+            "provenance",
+            "rules",
+            "slug",
+            "systemDir",
+            "tokens",
+            "tokensCss",
+            "tokensCssPath",
+            "tokensJsonPath",
+            "viewer"
+        ]
+    );
+    let dir = ws.system_dir("demo");
+    assert_eq!(full["tokensCss"], read(dir.join("tokens.css")));
+    assert_eq!(
+        full["tokens"],
+        parse_json(read(dir.join("tokens.json")).as_bytes())
+    );
+    assert_eq!(keys(&full["rules"]), ["do", "dont", "guidanceChecklist"]);
+    assert_eq!(full["rules"]["do"][0]["source_layer"], "built_in");
+    assert_eq!(
+        full["components"][0]["notes"][0],
+        "Never two primaries side by side."
+    );
+
+    let human = ws.run(&["context", "--full"]).assert().success();
+    let human = String::from_utf8_lossy(&human.get_output().stdout).to_string();
+    for part in [
+        "provenance: created",
+        "tokens.json: ",
+        "## Artifacts",
+        "## Bindings",
+    ] {
+        assert!(human.contains(part), "{part}: {human}");
+    }
 }
 
 #[test]
@@ -1088,12 +1364,12 @@ fn context_new_show_and_style_guide_use_the_recipes() {
     demo_with_button(&ws);
 
     let context = ws.success_json(&["context", "--json"]);
-    assert_eq!(context["components"][0]["name"], "button");
-    assert!(context["components"][0].get("css").is_none());
-    assert!(context["componentsDir"]
-        .as_str()
-        .unwrap()
-        .ends_with("components"));
+    assert_eq!(
+        context["components"],
+        serde_json::json!([
+            { "name": "button", "root": "demo-button", "rule": "Use for every action." }
+        ])
+    );
     let human = ws.run(&["context"]).assert().success();
     let human = String::from_utf8_lossy(&human.get_output().stdout).to_string();
     assert!(human.contains("## Components (1)"));
@@ -1312,7 +1588,7 @@ fn new_creates_every_kind_and_the_menu_lists_them() {
         .assert()
         .code(3);
 
-    let context = ws.success_json(&["context", "demo", "--json"]);
+    let context = ws.success_json(&["context", "demo", "--full", "--json"]);
     let names: Vec<&str> = context["artifacts"]
         .as_array()
         .unwrap()

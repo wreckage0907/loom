@@ -6,7 +6,7 @@ Rust CLI that owns design systems in a global store (`~/.loom/`) and gates HTML/
 ```bash
 cargo build                                    # binary: target/debug/loom
 scripts/verify.sh                              # one pass: fmt-check + clippy + hygiene + tests
-cargo test --locked                            # 385 tests: unit + integration + parity + properties (~16s warm)
+cargo test --locked                            # 395 tests: unit + integration + parity + properties (~16s warm)
 cargo fmt --all -- --check
 cargo clippy --all-targets --locked -- -D warnings
 scripts/hygiene.sh                             # banners, task markers, commented-out code, core purity
@@ -26,7 +26,7 @@ Each layer is deterministic: same input, same verdict, on any machine. The deep 
 |---|---|---|
 | Shape | pure core; data-carrying enums (`Kind`, `TokenTheme`, `NameProblem`); `deny_unknown_fields`; validated names | `cargo clippy`, `scripts/hygiene.sh` |
 | Static | `rustfmt.toml`; clippy denies (`unsafe`, `unwrap`, `expect`, `panic`, `dbg!`, `todo!`); hygiene; `tests/core_purity.rs` AST guard; shellcheck; YAML/TOML checks | `pre-commit run --all-files`, `cargo test` |
-| Tests | 385: unit (295, including TUI tests, snapshot and the 34-case Python table), CLI integration (40), core parity (19), proptest (30), core purity AST (1) | `cargo test --locked` |
+| Tests | 395: unit (300, including TUI tests, snapshot and the 34-case Python table), CLI integration (43), core parity (19), proptest (32), core purity AST (1) | `cargo test --locked` |
 | Formal | 4 Kani proofs: accepted names are safe path segments, slug ⇒ artifact name, kind round-trip | `cargo kani` (CI) |
 | Runtime | exit-code contract (`0–4`), `{ok:false,error:{…,fix}}` envelope, `loom doctor`, the strict self-gate, release smoke test | `cargo test`, CI `build` |
 | Feedback | `scripts/verify.sh`, pre-commit on commit/push, CI matrix, `--locked`, isolated `LOOM_HOME`, fixed seeds, ~16s warm suite | `scripts/verify.sh`, CI |
@@ -54,7 +54,7 @@ Each layer is deterministic: same input, same verdict, on any machine. The deep 
 When you add pure logic, add a property for its invariant. When a function guards a path or a compact invariant where an exhaustive bounded proof is practical, add a Kani proof as well. Static regexes go through `static_regex!(r"...")`; that is the one allowed `expect`.
 
 ## Layout
-- `src/core/` is **pure**: no fs, clap, tui or env. Lexer, normalize, conformance (the gate), tokens, components, style guide, gallery, diff.
+- `src/core/` is **pure**: no fs, clap, tui or env. Lexer, normalize, conformance (the gate), tokens, token index, components, style guide, gallery, diff.
 - `src/commands/<cmd>.rs` holds thin orchestrators, one per subcommand. Shared helpers live in `common.rs`. CLI definitions are in `src/cli.rs`.
 - `src/store.rs` handles all `~/.loom` paths and I/O. `src/error.rs` defines error kinds and exit codes. `src/output.rs` prints JSON and human output.
 - `templates/` and `harvest/` are embedded with `include_str!`, so a change there needs a rebuild.

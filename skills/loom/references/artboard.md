@@ -16,8 +16,8 @@ loom new artboard checkout --system penny --title "Checkout · current" --json
 
 The scaffold already holds everything the gate needs: the system's tokens, the component recipe CSS, the chrome gap manifest, phone and desktop shells, a source-mapping line and a legend. Fill the frames at the returned `path`.
 
-- **Build from the recipes.** When `context.components` lists a button, input, menu or dialog, copy its markup from `loom component <name> --html` and keep its classes. Hand-roll a part only when no recipe fits, and say so in the legend.
-- **Tokens only.** Every colour, size, space, radius and shadow is `var(--token)`, an alpha blend of a token, or a `/* gap: why */` value echoed in the legend. Don't swap in another system's palette.
+- **Build from the recipes.** When the index (`loom context --json`) lists a button, input, menu or dialog, copy its markup from `loom component <name> --html` and keep its classes. Hand-roll a part only when no recipe fits, and say so in the legend.
+- **Tokens only.** Take names from the index and values from `loom context --tokens <group> --json`. Every colour, size, space, radius and shadow is `var(--token)`, an alpha blend of a token, or a `/* gap: why */` value echoed in the legend. Don't swap in another system's palette.
 - **Faithful when capturing.** Use the real labels, real formatting rules and internally consistent sample data: totals equal the rows, and locale grouping is the same everywhere.
 - Gate the page with `loom check artboard/checkout --json` until it exits `0`.
 

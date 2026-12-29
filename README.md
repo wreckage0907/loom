@@ -78,7 +78,7 @@ A system can also ship **component recipes**: HTML and CSS copied from your comp
 ```sh
 cd ~/work/tasks-app
 loom use acme          # remembered in ~/.loom; nothing is written to the repo
-loom context --json    # tokens, rules and recipes in one call
+loom context --json    # a short index: rules, token names, recipes, and how to fetch the rest
 ```
 
 With the skill installed, you just ask: *"make an artboard of the tasks screens on loom"*.
