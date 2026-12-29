@@ -14,7 +14,9 @@ use loom::config::CheckMode;
 use loom::core::artifact::{
     artifact_id, page_title, parse_artifact_id, render_doc, validate_sidecar, Kind, Sidecar,
 };
-use loom::core::components::{Component, ComponentManifest, ComponentSet, ComponentSpec, Level};
+use loom::core::components::{
+    validate_manifest, Component, ComponentManifest, ComponentSet, ComponentSpec, Level,
+};
 use loom::core::conformance::{check_artifact, check_artifact_strict, order_by_line, CheckOptions};
 use loom::core::css_lexer::{lex_css, lex_html};
 use loom::core::fuzzy::rank;
@@ -24,7 +26,7 @@ use loom::core::normalize::{
 };
 use loom::core::styleguide::{render_style_guide, StyleGuideInput};
 use loom::core::token_index::{compact, TokenIndex};
-use loom::core::tokens::{parse_tokens_css, rename_token_in_css};
+use loom::core::tokens::{parse_tokens_css, rename_token_in_css, token_name};
 use loom::harvest::parse_eval_output;
 use proptest::prelude::*;
 use proptest::test_runner::{Config, RngSeed};
@@ -606,6 +608,22 @@ proptest! {
         let (restored, back) = rename_token_in_css(&renamed, "--zz-new", "--a");
         prop_assert_eq!(count, back);
         prop_assert_eq!(restored, css);
+    }
+
+    #[test]
+    fn an_accepted_token_name_reads_back_from_css_and_yaml(
+        input in prop_oneof!["-{0,3}[a-zA-Z0-9_ :;\"'#-]{0,12}", any::<String>()],
+    ) {
+        if let Some(name) = token_name(&input) {
+            let doc = parse_tokens_css(&format!(":root {{ {name}: 1px; }}"));
+            let names: Vec<&str> = doc.all_tokens().map(|token| token.name.as_str()).collect();
+            prop_assert_eq!(names, [name.as_str()]);
+
+            let yaml = format!("version: 1\ncanvas: {name}\ncomponents: []\n");
+            let manifest: ComponentManifest = serde_yaml_ng::from_str(&yaml).unwrap();
+            prop_assert_eq!(manifest.canvas.as_deref(), Some(name.as_str()));
+            prop_assert!(validate_manifest(&manifest).is_empty());
+        }
     }
 
     #[test]

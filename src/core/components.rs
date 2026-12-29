@@ -71,6 +71,13 @@ pub enum Level {
 }
 
 impl Level {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Component => "component",
+            Self::Page => "page",
+        }
+    }
+
     fn is_component(&self) -> bool {
         *self == Self::Component
     }

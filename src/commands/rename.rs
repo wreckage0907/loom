@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use serde::Serialize;
 
 use crate::core::tokens::{
-    parse_tokens_css, rename_token_in_css, rename_token_in_json, token_doc_to_json,
+    parse_tokens_css, rename_token_in_css, rename_token_in_json, token_doc_to_json, token_name,
 };
 use crate::error::{LoomError, Result};
 use crate::output;
@@ -66,9 +66,16 @@ fn rename_token(
     system: Option<&str>,
     json: bool,
 ) -> Result<()> {
+    if token_name(new).is_none() {
+        return Err(LoomError::usage(
+            format!("`{new}` is not a token name"),
+            "Use letters, digits, `-` and `_` after `--`, such as `--color-brand`.",
+        ));
+    }
     let resolved = common::resolve(store, system)?;
     let slug = resolved.slug.clone();
-    store.load_system_config(&slug)?;
+    let cfg = store.load_system_config(&slug)?;
+    let global = store.load_global_config()?;
 
     let css = common::read_tokens_css(store, &slug)?;
     if css.trim().is_empty() {
@@ -87,7 +94,7 @@ fn rename_token(
     }
 
     // Read before anything is written, so a broken manifest changes nothing.
-    let (recipes, recipe_count) = renamed_recipes(store, &slug, old, new)?;
+    let (mut files, recipe_count) = renamed_recipes(store, &slug, old, new)?;
 
     let mut json_count = 0;
     let tokens_json_path = store.tokens_json_path(&slug);
@@ -101,16 +108,11 @@ fn rename_token(
         None => token_doc_to_json(&parse_tokens_css(&new_css)),
     };
 
-    common::write_tokens_files(store, &slug, &new_css, Some(json_value))?;
-    for (path, text) in &recipes {
-        store::atomic_write(path, text.as_bytes())?;
-    }
-    let guide = common::write_style_guide(
-        store,
-        &slug,
-        &store.load_system_config(&slug)?,
-        &store.load_global_config()?,
-    )?;
+    // The old name is looked up in tokens.css. It goes last, so a rename that
+    // stops partway can be run again.
+    files.extend(common::tokens_files(store, &slug, &new_css, &json_value)?);
+    store::atomic_write_all(&files)?;
+    let guide = common::write_style_guide(store, &slug, &cfg, &global)?;
 
     let replacements = css_count + json_count + recipe_count;
     if json {

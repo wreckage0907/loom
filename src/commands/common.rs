@@ -66,6 +66,10 @@ pub(crate) fn read_optional(path: &Path, what: &str) -> Result<Option<String>> {
 }
 
 pub(crate) fn write_json(path: &Path, value: &serde_json::Value) -> Result<()> {
+    store::atomic_write(path, json_text(path, value)?.as_bytes())
+}
+
+fn json_text(path: &Path, value: &serde_json::Value) -> Result<String> {
     let mut text = serde_json::to_string_pretty(value).map_err(|err| {
         LoomError::config(
             format!("failed to serialize `{}`: {err}", path.display()),
@@ -73,7 +77,7 @@ pub(crate) fn write_json(path: &Path, value: &serde_json::Value) -> Result<()> {
         )
     })?;
     text.push('\n');
-    store::atomic_write(path, text.as_bytes())
+    Ok(text)
 }
 
 /// Tokens are the heart of every command; a missing `tokens.css` is treated as
@@ -357,12 +361,23 @@ pub(crate) fn write_tokens_files(
     css: &str,
     json_override: Option<serde_json::Value>,
 ) -> Result<()> {
-    store::atomic_write(&store.tokens_css_path(slug), css.as_bytes())?;
     let json = json_override.unwrap_or_else(|| {
         let doc = parse_tokens_css(css);
         token_doc_to_json(&doc)
     });
-    write_json(&store.tokens_json_path(slug), &json)
+    store::atomic_write_all(&tokens_files(store, slug, css, &json)?)
+}
+
+/// `tokens.json` and then `tokens.css`, ready to write.
+pub(crate) fn tokens_files(
+    store: &LoomStore,
+    slug: &str,
+    css: &str,
+    json: &serde_json::Value,
+) -> Result<[(PathBuf, String); 2]> {
+    let path = store.tokens_json_path(slug);
+    let text = json_text(&path, json)?;
+    Ok([(path, text), (store.tokens_css_path(slug), css.to_string())])
 }
 
 pub(crate) fn title_from_slug(slug: &str) -> String {

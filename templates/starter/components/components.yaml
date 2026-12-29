@@ -10,7 +10,7 @@ components:
     summary: "Start every screen here: navigation and one main column. The navigation sits above the content on a phone and beside it on a desktop."
     root: ui-shell
     notes:
-      - "Put a page header in .ui-shell-main, then a list, a form or an empty state."
+      - "Put a page header in .ui-shell-main, then a list, a form or an empty state. Each is its own recipe, and so is the button in the example."
       - "The layout follows the width of the shell, not of the window, so a phone frame on a wide board gets the phone layout."
       - "In an app, make .ui-shell-main the page's <main> and give html and body a height of 100%."
   - name: page-header
@@ -20,6 +20,7 @@ components:
     root: ui-header
     notes:
       - "In an app, the title is the page's h1."
+      - "The action is the button recipe."
   - name: list
     level: page
     title: List
@@ -40,6 +41,8 @@ components:
     title: Empty state
     summary: "Use in place of a list that has no items: what belongs here and the one action that adds it."
     root: ui-empty
+    notes:
+      - "The action is the button recipe."
   - name: button
     title: Button
     summary: "Use for every action: primary for the main one, secondary beside it. Show one primary button per screen."

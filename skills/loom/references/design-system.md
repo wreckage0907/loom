@@ -32,7 +32,7 @@ If any proof is missing, leave the value out. Repetition is not intent, and an a
 - Use names like `--color-bg`, `--color-ink`, `--color-ink-soft`, `--color-line`, `--color-accent`, `--type-body`, `--radius-control` and `--ease-out`. Never name a token after its source (`--stripe-purple`) or its value (`--gray-500`), unless the product's own code uses that name.
 - Every value must be usable CSS. A size token holds a size. Weight and line height go in their own tokens or a trailing comment.
 - The de-facto scale beats the declared one. If the screens use 6, 10, 12 and 16 px, those are the spacing steps.
-- Rename with `loom rename --token --color-x --color-y --system <slug>`, which rewrites `tokens.css` and `tokens.json` together.
+- Rename with `loom rename --token --color-x --color-y --system <slug>`, which rewrites `tokens.css`, `tokens.json` and the recipes together.
 
 ## 3. Write rules a capable model would get wrong
 

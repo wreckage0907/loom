@@ -218,6 +218,7 @@ fn print_detail(store: &LoomStore, slug: &str, component: &Component) {
     let e = entry(store, slug, component);
     println!("# {} · {}", e.title, e.name);
     println!("{}", e.summary);
+    println!("level:    {}", e.level.as_str());
     if let Some(root) = &e.root {
         println!("root:     .{root}");
     }

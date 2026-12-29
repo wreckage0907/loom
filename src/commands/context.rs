@@ -208,9 +208,7 @@ fn print_index(out: &IndexOutput<'_>) {
         if recipes.is_empty() {
             println!("- none");
         }
-        for recipe in recipes {
-            println!("{}", recipe_line(recipe.name, recipe.root, recipe.rule));
-        }
+        print_recipes(recipes);
     }
 
     println!("## Next");
@@ -226,9 +224,11 @@ fn print_index(out: &IndexOutput<'_>) {
     }
 }
 
-fn recipe_line(name: &str, root: Option<&str>, rule: &str) -> String {
-    let root = root.map(|root| format!(" `.{root}`")).unwrap_or_default();
-    format!("- {name}{root} — {rule}")
+fn print_recipes(recipes: &[Recipe<'_>]) {
+    for Recipe { name, root, rule } in recipes {
+        let root = root.map(|root| format!(" `.{root}`")).unwrap_or_default();
+        println!("- {name}{root} — {rule}");
+    }
 }
 
 fn values(store: &LoomStore, slug: &str, wanted: &[String], json: bool) -> Result<()> {
@@ -391,19 +391,22 @@ fn full(store: &LoomStore, slug: &str, cfg: &SystemConfig, json: bool) -> Result
     render_rules_human("Do", &do_rules);
     render_rules_human("Don't", &dont_rules);
 
-    println!("## Components ({})", components.len());
-    if let Some(set) = component_set.as_ref().filter(|s| !s.components.is_empty()) {
+    let pages = Recipe::at(Level::Page, component_set.as_ref());
+    if !pages.is_empty() {
+        println!("## Pages ({})", pages.len());
+        println!("Start a screen from one of these layouts.");
+        print_recipes(&pages);
+    }
+    let parts = Recipe::at(Level::Component, component_set.as_ref());
+    println!("## Components ({})", parts.len());
+    if components.is_empty() {
+        println!("- none — tokens only");
+    } else {
         println!(
             "Reuse these recipes; don't rebuild them. `loom component <name>` prints one, \
              `loom component --css` the whole CSS bundle."
         );
-        for component in &set.components {
-            let spec = &component.spec;
-            let rule = first_sentence(&spec.summary);
-            println!("{}", recipe_line(&spec.name, spec.root.as_deref(), rule));
-        }
-    } else {
-        println!("- none — tokens only");
+        print_recipes(&parts);
     }
 
     println!("## Artifacts");

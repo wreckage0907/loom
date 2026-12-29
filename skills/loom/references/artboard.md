@@ -14,7 +14,7 @@ An artboard shows an app's screens as phone or desktop frames on a neutral canva
 loom new artboard checkout --system penny --title "Checkout · current" --json
 ```
 
-The scaffold already holds everything the gate needs: the system's tokens, the component recipe CSS, the chrome gap manifest, phone and desktop shells, a source-mapping line and a legend. Fill the frames at the returned `path`.
+The scaffold already holds everything the gate needs: the system's tokens, the component recipe CSS, the chrome gap manifest, two phone frames, a `desktop` class for wide ones, a source-mapping line and a legend. Fill the frames at the returned `path`.
 
 - **Start each screen from a page recipe.** The index (`loom context --json`) lists them under `pages`. Copy the shell from `loom component <name> --html`, then put the header and a list, form or empty state inside it. Don't invent page margins, widths or headers. If the system has no page recipe, or none fits, build the layout from its tokens, mark it `/* gap: no page recipe for … */` and say so in the legend.
 - **Fill it with components.** When the index lists a button, input, menu or dialog, copy its markup from `loom component <name> --html` and keep its classes. Hand-roll a part only when no recipe fits, and say so in the legend.

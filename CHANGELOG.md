@@ -7,7 +7,7 @@ All notable changes to loom. Format: [Keep a Changelog](https://keepachangelog.c
 ### Added
 - Page recipes: a recipe with `level: page` in `components.yaml` is a page layout, such as a shell, a header or a form. `loom context` lists page layouts under `pages`, apart from `components`, so an agent starts a screen from one instead of inventing margins and widths. `loom component` lists them first, and its entries and those of `loom context --full` have a `level` (#66).
 - `loom init` writes five page recipes (page shell, page header, list, form, empty state), a button and a text field. The starter also gains a dark theme, a breakpoint, border and column widths, and a color for text on the primary color. Existing systems do not change (#66).
-- `loom new artboard` has a 1280×800 `.desktop` frame beside `.phone` (#66).
+- A new artboard has a style for desktop frames: `class="desktop"` in place of `class="phone"` makes a 1280×800 frame (#66).
 - `loom context --tokens <group>[,<group>]` returns the values of the token groups a task needs. Each group has its light values, only the dark values that differ, the comments beside the tokens, and separately any value that applies only under a media query or a class (#39).
 - The guide has a section for each scale: Typography, Spacing, Corner radius, Shadows, Breakpoints and Motion. Each token has its name and raw value beside a sample (Motion is text only), and sidebar search finds it. Type sizes use the family, weight and line height the system pairs with them, and a token that changes with the theme shows each value beside its own sample. Values Loom cannot draw say why. Sections without tokens are left out, and `#spacing` and `#elevation` links still open the right place (#56).
 - The guide's Components section lists each recipe by name beside its examples, with guidance, code and a copyable `loom component` command under **Guidance and code**. A Preview theme control switches the examples without changing the guide's own theme, and sidebar search finds components. Systems with one theme or no recipes are labeled as such (#55).
@@ -30,6 +30,8 @@ All notable changes to loom. Format: [Keep a Changelog](https://keepachangelog.c
 
 ### Fixed
 - `loom rename` on a token also renames it in the system's recipes and their `canvas`. The recipes kept the old name and failed `loom check` (#66).
+- `loom rename` on a token rejects a new name that is not a token name, such as `--bad name`, and changes nothing when one of the files cannot be written (#66).
+- `loom init` refuses a system folder that exists without a `loom.yaml` instead of overwriting the files in it. When it fails, it removes the folder it created, so it can be run again (#66).
 - The guide no longer shows made-up type sizes and weights when a system names its sizes in a way Loom did not know, such as `--text-sm-size` or `--text-sm`. It shows every size the system defines, where it used to stop at 12.
 - A token rule that excludes the dark theme, such as `:root:not([data-theme="dark"])`, counts as light. Style guides showed its colors as dark, and `loom extract --dark` removed the rule.
 - Style guides keep recipe `:root` variables available inside specimens and open the correct section or recipe when a specimen reuses its ID.

@@ -6,6 +6,7 @@
 // Test helpers fail loudly by design; the no-panic lints guard shipped code.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -83,6 +84,21 @@ fn fixture(name: &str) -> PathBuf {
 fn read(path: impl AsRef<Path>) -> String {
     fs::read_to_string(path.as_ref())
         .unwrap_or_else(|err| panic!("read {}: {err}", path.as_ref().display()))
+}
+
+/// Every file under `dir` with its content.
+fn files_in(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut files = BTreeMap::new();
+    for entry in fs::read_dir(dir).expect("read dir") {
+        let path = entry.expect("dir entry").path();
+        if path.is_dir() {
+            files.extend(files_in(&path));
+        } else {
+            let content = fs::read(&path).expect("read file");
+            files.insert(path, content);
+        }
+    }
+    files
 }
 
 fn parse_json(bytes: &[u8]) -> Value {
@@ -1089,6 +1105,84 @@ fn rename_token_updates_the_recipes_that_use_it() {
 }
 
 #[test]
+fn rename_token_rejects_a_name_that_is_not_a_token_name() {
+    let ws = Workspace::new();
+    ws.init("demo");
+    let before = files_in(&ws.system_dir("demo"));
+    for name in ["--bad name", "--a\"b", "--a\nb", "--a: 1; --b", ""] {
+        let assert = ws
+            .run(&["rename", "--color-bg", name, "--system", "demo", "--json"])
+            .assert()
+            .code(2);
+        let error = parse_json(&assert.get_output().stdout);
+        assert_eq!(error["error"]["kind"], "usage", "{name:?}: {error}");
+        assert!(files_in(&ws.system_dir("demo")) == before, "{name:?}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_rename_that_cannot_write_a_recipe_changes_nothing() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let ws = Workspace::new();
+    ws.init("demo");
+    let dir = ws.system_dir("demo");
+    let recipes = dir.join("components");
+    let before = files_in(&dir);
+    let rename = [
+        "rename",
+        "--color-surface",
+        "--panel",
+        "--system",
+        "demo",
+        "--json",
+    ];
+
+    fs::set_permissions(&recipes, fs::Permissions::from_mode(0o555)).unwrap();
+    let failed = ws.run(&rename).assert();
+    fs::set_permissions(&recipes, fs::Permissions::from_mode(0o755)).unwrap();
+    failed.code(2);
+    assert!(files_in(&dir) == before);
+
+    ws.run(&rename).assert().success();
+    assert!(read(recipes.join("list.css")).contains("var(--panel)"));
+}
+
+#[test]
+fn init_leaves_a_folder_it_did_not_create_alone() {
+    let ws = Workspace::new();
+    let recipes = ws.system_dir("demo").join("components");
+    fs::create_dir_all(&recipes).unwrap();
+    fs::write(recipes.join("button.css"), ".mine {}").unwrap();
+    let before = files_in(&ws.system_dir("demo"));
+
+    let assert = ws.run(&["init", "demo", "--json"]).assert().code(2);
+    let error = parse_json(&assert.get_output().stdout);
+    assert!(
+        error["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("no loom.yaml"),
+        "{error}"
+    );
+    assert!(files_in(&ws.system_dir("demo")) == before);
+}
+
+#[test]
+fn a_failed_init_leaves_nothing_behind() {
+    let ws = Workspace::new();
+    let config = ws.loom_home().join("loom.yaml");
+    fs::create_dir_all(ws.loom_home()).unwrap();
+    fs::write(&config, "version: [").unwrap();
+    ws.run(&["init", "demo"]).assert().code(2);
+    assert!(!ws.system_dir("demo").exists());
+
+    fs::remove_file(&config).unwrap();
+    ws.init("demo");
+}
+
+#[test]
 fn rename_system_moves_the_directory_and_rebinds() {
     let ws = Workspace::new();
     ws.init("demo");
@@ -1413,10 +1507,23 @@ fn page_recipes_are_listed_apart_from_components() {
             "rule": "Start every screen here: navigation and one main column."
         })
     );
-    let human = ws.run(&["context", "demo"]).assert().success();
-    let human = String::from_utf8_lossy(&human.get_output().stdout).to_string();
-    let pages = human.find("## Pages (5)").expect("pages");
-    assert!(pages < human.find("## Components (2)").expect("components"));
+    for args in [&["context", "demo"][..], &["context", "demo", "--full"]] {
+        let human = ws.run(args).assert().success();
+        let human = String::from_utf8_lossy(&human.get_output().stdout).to_string();
+        let pages = human.find("## Pages (5)").expect("pages");
+        let components = human.find("## Components (2)").expect("components");
+        let page = human.find("- page-shell ").expect("page-shell");
+        assert!(pages < page && page < components, "{human}");
+        assert!(components < human.find("- button ").expect("button"));
+    }
+    for (name, level) in [("list", "page"), ("button", "component")] {
+        let detail = ws.run(&["component", name, "--system", "demo"]).assert();
+        let detail = String::from_utf8_lossy(&detail.success().get_output().stdout).to_string();
+        assert!(
+            detail.contains(&format!("\nlevel:    {level}\n")),
+            "{detail}"
+        );
+    }
 
     let full = ws.success_json(&["context", "demo", "--full", "--json"]);
     let listed = ws.success_json(&["component", "--system", "demo", "--json"]);

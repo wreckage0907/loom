@@ -1,2 +1,4 @@
 # Embedded in the binary, so every platform has to build the same bytes.
 templates/** text eol=lf
+# A test compares it with the templates.
+skills/loom/examples/** text eol=lf
