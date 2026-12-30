@@ -82,11 +82,18 @@ An export lists the same way what the YAML has no place for. Shadows, breakpoint
 
 A system that came from a DESIGN.md has the same tokens, themes and rules after an export and an import. In one from elsewhere the names can change, because an import names every token after its section: `--ink-gray-9` is exported as `colors.ink-gray-9` and comes back as `--color-ink-gray-9`.
 
-A file with no tokens in YAML is refused, and so is one that breaks the format: YAML that does not parse, or a section or a key that is there twice.
+In a system with a dark theme, a color that only the light theme has goes in `colors.light`. The other sections have no themes, so there such a token counts for both, and the export says so. A system with no dark theme has one set of values, whatever selector they are under.
+
+A file with no usable tokens in YAML is refused, and so is one that breaks the format: YAML that does not parse, or a section or a key that is there twice.
 
 ### Update from a newer file
 
-`loom diff <slug> --fresh DESIGN.md` compares three versions: the file from the last import, the system as it is now, and the new file. A token or a rule that you changed in loom stays yours. The diff also covers the dark theme (`dark` in `--json`) and the rules (`rules.added` and `rules.removed`). `--apply` updates `tokens.css`, `tokens.json`, `DESIGN.imported.md`, and `loom.yaml` when rules changed. Comments in the files that it rewrites are not kept. In a system that did not come from a DESIGN.md, a diff only adds.
+`loom diff <slug> --fresh DESIGN.md` compares three versions: the file from the last import, the system as it is now, and the new file. A token or a rule that you changed in loom stays yours. The diff also covers the dark theme (`dark` in `--json`) and the rules (`rules.added` and `rules.removed`). `--apply` updates `tokens.css`, `tokens.json`, `DESIGN.imported.md`, and `loom.yaml` when rules changed. Comments in the files that it rewrites are not kept.
+
+- **Rules:** a diff takes away only a rule that is as loom imported it. One with other words, another id or an `enforce` is yours.
+- **References:** a token that one side drops stays when a token of the other side points to it, and the diff says so. If tokens of the two sides would point to each other in a circle, `--apply` stops and names them.
+- **Other conditions:** `--apply` writes a light and a dark theme. It stops and changes nothing when `tokens.css` says more than that: values under `.sepia`, `@media print`, `@supports`, `@layer` or `:not(…)`, or a token that only the light theme has. This holds for every source, not just a DESIGN.md.
+- **Systems from elsewhere:** the first diff only adds. Its `--apply` keeps the file, and from then on the system follows it: a token that has the same value in both goes away when a later file drops it. The diff lists each one before you apply it.
 
 ## Extract with any browser tool
 

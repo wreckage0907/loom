@@ -22,6 +22,9 @@ use values::Wants;
 /// The spec version that Loom reads and writes.
 pub const VERSION: &str = "alpha";
 
+/// How many references the spec lets a value go through.
+const MAX_REFERENCES: usize = 10;
+
 /// Something that did not come through as it was, and why.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Note {

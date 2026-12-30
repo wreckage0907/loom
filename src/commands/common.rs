@@ -331,13 +331,29 @@ pub(crate) fn write_style_guide(
     cfg: &SystemConfig,
     global: &GlobalConfig,
 ) -> Result<StyleGuideWritten> {
-    let (tokens_css, token_doc) = load_tokens(store, slug)?;
+    let tokens_css = read_tokens_css(store, slug)?;
+    let (html, check_pass) = style_guide_html(store, slug, cfg, global, &tokens_css)?;
+    let path = store.style_guide_path(slug);
+    store::atomic_write(&path, html.as_bytes())?;
+    Ok(StyleGuideWritten { path, check_pass })
+}
+
+/// The style guide for these tokens, which need not be in the store yet, and
+/// whether everything in it passes.
+pub(crate) fn style_guide_html(
+    store: &LoomStore,
+    slug: &str,
+    cfg: &SystemConfig,
+    global: &GlobalConfig,
+    tokens_css: &str,
+) -> Result<(String, bool)> {
+    let token_doc = parse_tokens_css(tokens_css);
     let merged = merge_for_system(global, cfg)?;
     let (do_rules, dont_rules) = rule_displays(&merged);
     let font_weights = font_weights_for(&token_doc);
     let provenance = provenance_text(cfg);
     let opts = check_options_for(cfg, global, &merged);
-    let artifacts_pass = all_artifacts_pass(store, slug, &tokens_css, &opts)?;
+    let artifacts_pass = all_artifacts_pass(store, slug, tokens_css, &opts)?;
     let components = store.load_components(slug)?;
 
     let build = |pass: Option<bool>| {
@@ -346,7 +362,7 @@ pub(crate) fn write_style_guide(
             name: &cfg.name,
             description: cfg.description.as_deref(),
             provenance: &provenance,
-            tokens_css: &tokens_css,
+            tokens_css,
             token_doc: &token_doc,
             check_pass: pass,
             do_rules: &do_rules,
@@ -373,21 +389,18 @@ pub(crate) fn write_style_guide(
     let recipes_pass = components.as_ref().is_none_or(|set| {
         set.components
             .iter()
-            .all(|component| check_component(component, &tokens_css, &opts).ok)
+            .all(|component| check_component(component, tokens_css, &opts).ok)
     });
 
     let initial = build(Some(artifacts_pass && recipes_pass));
-    let verification = check_artifact(&initial, &tokens_css, &page_opts);
+    let verification = check_artifact(&initial, tokens_css, &page_opts);
     let check_pass = artifacts_pass && recipes_pass && verification.ok;
     let html = if verification.ok {
         initial
     } else {
         build(Some(false))
     };
-
-    let path = store.style_guide_path(slug);
-    store::atomic_write(&path, html.as_bytes())?;
-    Ok(StyleGuideWritten { path, check_pass })
+    Ok((html, check_pass))
 }
 
 pub(crate) fn write_tokens_files(

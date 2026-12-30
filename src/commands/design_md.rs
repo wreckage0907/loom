@@ -7,7 +7,7 @@ use crate::error::{LoomError, Result};
 
 use super::common;
 
-/// How many names one line of the notes lists.
+/// How many names one line lists.
 const MAX_NAMES: usize = 6;
 
 pub(crate) struct DesignFile {
@@ -85,11 +85,16 @@ pub(crate) fn print_notes(notes: &[Note]) {
     }
     anstream::eprintln!("notes:");
     for (reason, paths) in reasons {
-        let more = match paths.len().saturating_sub(MAX_NAMES) {
-            0 => String::new(),
-            more => format!(" and {more} more"),
-        };
-        let shown = paths[..paths.len().min(MAX_NAMES)].join(", ");
-        anstream::eprintln!("  {shown}{more}: {reason}");
+        anstream::eprintln!("  {}: {reason}", some_names(&paths));
     }
+}
+
+/// The first names of a list, and how many more there are.
+pub(crate) fn some_names<S: AsRef<str>>(names: &[S]) -> String {
+    let shown: Vec<&str> = names.iter().take(MAX_NAMES).map(AsRef::as_ref).collect();
+    let more = match names.len().saturating_sub(MAX_NAMES) {
+        0 => String::new(),
+        more => format!(" and {more} more"),
+    };
+    format!("{}{more}", shown.join(", "))
 }

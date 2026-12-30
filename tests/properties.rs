@@ -20,6 +20,7 @@ use loom::core::components::{
 use loom::core::conformance::{check_artifact, check_artifact_strict, order_by_line, CheckOptions};
 use loom::core::css_lexer::{lex_css, lex_html};
 use loom::core::design_md::{self, DesignDoc};
+use loom::core::diff::{diff_three_way, diff_two_way, keep_targets};
 use loom::core::fuzzy::rank;
 use loom::core::names::{check_artifact_name, check_slug, is_safe_segment};
 use loom::core::normalize::{
@@ -998,6 +999,96 @@ proptest! {
         prop_assert_eq!(&second.description, &first.description);
         prop_assert_eq!(second.name.as_deref(), first.name.as_deref().or(Some("Acme")));
         prop_assert_eq!(export_design(&second).markdown, written.markdown);
+    }
+
+    #[test]
+    fn a_merge_breaks_no_reference_and_makes_nothing_up(
+        old in design_file(),
+        new in design_file(),
+        deleted in prop::collection::vec(any::<prop::sample::Index>(), 0..4),
+        pointed in prop::collection::vec((any::<prop::sample::Index>(), any::<prop::sample::Index>()), 0..3),
+        has_baseline in any::<bool>(),
+        turned in any::<bool>(),
+    ) {
+        let (Ok(old), Ok(new)) = (design_md::read(&old), design_md::read(&new)) else {
+            return Ok(());
+        };
+        let themes = |doc: &DesignDoc| TokenIndex::new(&doc.tokens_css).themes();
+        let (before, fresh) = (themes(&old), themes(&new));
+        // Somebody points tokens, one of them their own, at others and deletes some.
+        let mut current = before.clone();
+        let names: Vec<String> = before.iter().flat_map(|theme| theme.keys().cloned()).collect();
+        for (at, (from, to)) in pointed.iter().enumerate() {
+            let from = if at == 0 { "--mine" } else { from.get(&names) };
+            current[0].insert(from.to_string(), format!("var({})", to.get(&names)));
+        }
+        for index in deleted {
+            let name = index.get(&names);
+            current.iter_mut().for_each(|theme| drop(theme.remove(name)));
+        }
+
+        // They can also have turned a reference of the new file around.
+        for (name, value) in fresh[0].iter().filter(|_| turned) {
+            let target = value.strip_prefix("var(").and_then(|v| v.strip_suffix(')'));
+            let literal = current[0].get(name).is_some_and(|value| !value.contains("var("));
+            if let Some(target) = target.filter(|_| literal) {
+                current[0].insert(target.to_string(), format!("var({name})"));
+            }
+        }
+
+        type Themes = [BTreeMap<String, String>; 2];
+        let merge = |base: Option<&Themes>, current: &Themes| {
+            let compare = |at: usize| match base {
+                Some(base) => diff_three_way(&base[at], &current[at], &fresh[at]),
+                None => diff_two_way(&current[at], &fresh[at]),
+            };
+            let (mut light, mut dark) = (compare(0), compare(1));
+            let reports = [&mut light, &mut dark];
+            let circles = keep_targets(reports, current.each_ref(), fresh.each_ref());
+            (light, dark, circles)
+        };
+        let (light, dark, circles) = merge(has_baseline.then_some(&before), &current);
+        let merged = [light.merged, dark.merged];
+
+        // The value of a name in a theme, or `None` for a gap or a circle.
+        let resolve = |[light, dark]: &Themes, is_dark: bool, name: &str| {
+            let get = |name: &str| dark.get(name).filter(|_| is_dark).or(light.get(name));
+            let mut value = get(name)?;
+            for _ in 0..=light.len() + dark.len() {
+                match value.strip_prefix("var(").and_then(|v| v.strip_suffix(')')) {
+                    Some(target) => value = get(target)?,
+                    None => return Some(value.clone()),
+                }
+            }
+            None
+        };
+        let broken = |themes: &Themes| -> Vec<String> {
+            let light = themes[0].keys().filter(|name| resolve(themes, false, name).is_none());
+            let dark = themes.iter().flat_map(BTreeMap::keys);
+            let dark = dark.filter(|name| resolve(themes, true, name).is_none());
+            light.chain(dark).cloned().collect()
+        };
+        for (at, theme) in merged.iter().enumerate() {
+            for (name, value) in theme {
+                prop_assert!(
+                    [&current, &fresh].iter().any(|side| side[at].get(name) == Some(value)),
+                    "{name}: {value} is from neither side"
+                );
+            }
+        }
+        // With nothing broken by hand, only a reported circle has no value.
+        if broken(&current).is_empty() {
+            let broken = broken(&merged);
+            prop_assert_eq!(broken.is_empty(), circles.is_empty(), "{:?} in {:?}", broken, merged);
+        }
+
+        // The same file has no news the second time.
+        let (light, dark, _) = merge(Some(&fresh), &merged);
+        for report in [&light, &dark] {
+            prop_assert!(report.added.is_empty() && report.removed.is_empty(), "{report:?}");
+            prop_assert!(report.changed.is_empty() && report.renamed.is_empty(), "{report:?}");
+        }
+        prop_assert_eq!([light.merged, dark.merged], merged);
     }
 
     #[test]

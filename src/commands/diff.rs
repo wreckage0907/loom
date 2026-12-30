@@ -1,17 +1,21 @@
 //! `loom diff [slug]` — non-destructive re-extract delta.
 
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 use serde_json::json;
 
-use crate::config::{guidance_rules, RulePolarity, SystemConfig};
-use crate::core::aggregate::{build_tokens, Harvest};
-use crate::core::diff::{
-    diff_three_way, diff_two_way, render_diff_markdown, render_diff_summary, DiffReport,
-    TokenChange, TokenMap,
+use crate::config::{
+    guidance_rules, is_untouched_guidance, taken_rule_ids, GlobalConfig, Rule, RulePolarity,
+    SystemConfig,
 };
+use crate::core::aggregate::{build_tokens, Harvest};
+use crate::core::design_md::Note;
+use crate::core::diff::{
+    diff_three_way, diff_two_way, keep_targets, render_diff_markdown, render_diff_summary,
+    DiffReport, TokenChange, TokenMap,
+};
+use crate::core::token_index::TokenIndex;
 use crate::core::tokens::{parse_tokens_css, token_doc_to_json};
 use crate::error::{LoomError, Result};
 use crate::harvest::{self, HarvestOptions};
@@ -76,7 +80,8 @@ fn fresh_from_path(path: &Path) -> Result<TokenMap> {
     }
 
     let css = common::read_text(&target, "tokens file")?;
-    Ok(parse_tokens_css(&css).light_map())
+    let [light, _] = TokenIndex::new(&css).themes();
+    Ok(light)
 }
 
 /// What the system is compared with.
@@ -127,11 +132,13 @@ struct GuidanceRule {
 struct RuleChanges {
     added: Vec<GuidanceRule>,
     removed: Vec<GuidanceRule>,
+    #[serde(skip)]
+    removed_ids: Vec<String>,
 }
 
 impl RuleChanges {
     /// As with tokens, a person's edit wins: a rule that they changed or deleted
-    /// does not come back, and one that they gave a check stays.
+    /// does not come back, and one that they gave a check or an id stays.
     fn new(baseline: Option<&DesignFile>, cfg: &SystemConfig, fresh: &DesignFile) -> Self {
         let rules = |file: &DesignFile| -> Vec<GuidanceRule> {
             let rules = file.doc.rules.iter().cloned();
@@ -139,54 +146,44 @@ impl RuleChanges {
                 .map(|(polarity, text)| GuidanceRule { polarity, text })
                 .collect()
         };
-        let current: Vec<(GuidanceRule, bool)> = [
-            (RulePolarity::Do, &cfg.rules.do_rules),
-            (RulePolarity::Dont, &cfg.rules.dont_rules),
-        ]
-        .into_iter()
-        .flat_map(|(polarity, rules)| {
-            rules.iter().map(move |rule| {
-                let text = rule.text.clone();
-                (GuidanceRule { polarity, text }, rule.is_guidance())
-            })
-        })
-        .collect();
-        let (before, after) = (baseline.map(rules).unwrap_or_default(), rules(fresh));
-        let known = |rule: &GuidanceRule| {
-            before.contains(rule) || current.iter().any(|(own, _)| own == rule)
+        let own = |polarity| match polarity {
+            RulePolarity::Do => cfg.rules.do_rules.iter(),
+            RulePolarity::Dont => cfg.rules.dont_rules.iter(),
         };
-        Self {
-            added: after.iter().filter(|rule| !known(rule)).cloned().collect(),
-            removed: before
-                .iter()
-                .filter(|rule| !after.contains(rule) && current.contains(&((*rule).clone(), true)))
-                .cloned()
-                .collect(),
+        let (before, after) = (baseline.map(rules).unwrap_or_default(), rules(fresh));
+        let mut changes = Self::default();
+        for rule in &after {
+            let is_own = own(rule.polarity).any(|own| own.text == rule.text);
+            if !is_own && !before.contains(rule) {
+                changes.added.push(rule.clone());
+            }
         }
+        for rule in before.iter().filter(|rule| !after.contains(rule)) {
+            let imported = |own: &&Rule| {
+                own.text == rule.text && is_untouched_guidance(own, rule.polarity, before.len())
+            };
+            if let Some(own) = own(rule.polarity).find(imported) {
+                changes.removed.push(rule.clone());
+                changes.removed_ids.push(own.id.clone());
+            }
+        }
+        changes
     }
 
     fn is_empty(&self) -> bool {
         self.added.is_empty() && self.removed.is_empty()
     }
 
-    fn apply(&self, cfg: &mut SystemConfig) {
-        let sets = [
-            (RulePolarity::Do, &mut cfg.rules.do_rules),
-            (RulePolarity::Dont, &mut cfg.rules.dont_rules),
-        ];
-        let mut used = HashSet::new();
-        for (polarity, rules) in sets {
-            rules.retain(|rule| {
-                let gone = |old: &GuidanceRule| old.polarity == polarity && old.text == rule.text;
-                rule.enforce.is_some() || !self.removed.iter().any(gone)
-            });
-            used.extend(rules.iter().map(|rule| rule.id.clone()));
+    fn apply(&self, cfg: &mut SystemConfig, global: &GlobalConfig) -> Result<()> {
+        for rules in [&mut cfg.rules.do_rules, &mut cfg.rules.dont_rules] {
+            rules.retain(|rule| !self.removed_ids.contains(&rule.id));
         }
         let added = self.added.iter().cloned();
         let added = added.map(|rule| (rule.polarity, rule.text)).collect();
-        let (do_rules, dont_rules) = guidance_rules(added, used);
+        let (do_rules, dont_rules) = guidance_rules(added, taken_rule_ids(global, cfg)?);
         cfg.rules.do_rules.extend(do_rules);
         cfg.rules.dont_rules.extend(dont_rules);
+        Ok(())
     }
 
     fn lines(&self) -> Vec<String> {
@@ -230,6 +227,36 @@ fn applied_files(
         files.push((store.imported_design_path(slug), design.file.text.clone()));
     }
     Ok(files)
+}
+
+/// `--apply` writes a light and a dark theme. What the file says besides those
+/// would be lost, and nobody would see it go.
+fn refuse_loss(tokens: &TokenIndex, slug: &str) -> Result<()> {
+    let lost = tokens.beyond_themes();
+    if lost.is_empty() {
+        return Ok(());
+    }
+    Err(LoomError::usage(
+        format!(
+            "the tokens.css of `{slug}` says more than a light and a dark theme can, and `--apply` would lose it: {}",
+            design_md::some_names(&lost)
+        ),
+        "Run the diff without `--apply` and make the changes in tokens.css by hand.",
+    ))
+}
+
+fn refuse_circles(circles: &[String]) -> Result<()> {
+    if circles.is_empty() {
+        return Ok(());
+    }
+    let names: Vec<String> = circles.iter().map(|name| format!("`{name}`")).collect();
+    Err(LoomError::usage(
+        format!(
+            "with this file, tokens would point to each other in a circle: {}",
+            design_md::some_names(&names)
+        ),
+        "Give one of them a value of its own in tokens.css, then run it again.",
+    ))
 }
 
 fn render_merged_css(current_css: &str, merged: &TokenMap, dark: &TokenMap) -> String {
@@ -353,7 +380,11 @@ pub(crate) fn run(
 ) -> Result<()> {
     let slug = common::resolve(store, slug)?.slug;
     let mut cfg = store.load_system_config(&slug)?;
-    let (current_css, current_doc) = common::load_tokens(store, &slug)?;
+    let current_css = common::read_tokens_css(store, &slug)?;
+    let tokens = TokenIndex::new(&current_css);
+    if apply {
+        refuse_loss(&tokens, &slug)?;
+    }
 
     let fresh = if let Some(path) = from_harvest {
         Fresh::Tokens(build_tokens(&read_harvest(path)?).light_map())
@@ -373,7 +404,7 @@ pub(crate) fn run(
         ));
     };
 
-    let current = current_doc.light_map();
+    let [current, current_dark] = tokens.themes();
     let (report, three_way, design) = match fresh {
         Fresh::Tokens(fresh) => {
             let path = store.harvest_cache_dir().join(format!("{slug}-light.json"));
@@ -385,20 +416,37 @@ pub(crate) fn run(
             let report = compare(baseline.as_ref(), &current, &fresh);
             (report, baseline.is_some(), None)
         }
-        Fresh::DesignMd(file) => {
+        Fresh::DesignMd(mut file) => {
             let path = store.imported_design_path(&slug);
             let baseline = common::read_optional(&path, "imported DESIGN.md")?
                 .map(|text| design_md::parse(text, &path.display().to_string()))
                 .transpose()?;
-            let before = baseline
-                .as_ref()
-                .map(|file| parse_tokens_css(&file.doc.tokens_css));
-            let after = parse_tokens_css(&file.doc.tokens_css);
-            let light = before.as_ref().map(|doc| doc.light_map());
-            let dark = before.as_ref().map(|doc| doc.dark_map());
-            let report = compare(light.as_ref(), &current, &after.light_map());
+            let themes = |file: &DesignFile| TokenIndex::new(&file.doc.tokens_css).themes();
+            let [light, dark] = themes(&file);
+            let (base_light, base_dark) = match baseline.as_ref().map(themes) {
+                Some([light, dark]) => (Some(light), Some(dark)),
+                None => (None, None),
+            };
+            let mut report = compare(base_light.as_ref(), &current, &light);
+            let mut in_dark = compare(base_dark.as_ref(), &current_dark, &dark);
+            let circles = keep_targets(
+                [&mut report, &mut in_dark],
+                [&current, &current_dark],
+                [&light, &dark],
+            );
+            if apply {
+                refuse_circles(&circles)?;
+            }
+            file.doc.notes.extend(circles.into_iter().map(|path| {
+                Note {
+                    path,
+                    reason:
+                        "points back to itself together with your own tokens, so `--apply` stops"
+                            .to_string(),
+                }
+            }));
             let design = DesignChanges {
-                dark: compare(dark.as_ref(), &current_doc.dark_map(), &after.dark_map()),
+                dark: in_dark,
                 rules: RuleChanges::new(baseline.as_ref(), &cfg, &file),
                 file,
             };
@@ -430,15 +478,19 @@ pub(crate) fn run(
     if apply {
         let dark = match &design {
             Some(design) => design.dark.merged.clone(),
-            None => current_doc.dark_map(),
+            None => current_dark,
         };
         let css = render_merged_css(&current_css, &report.merged, &dark);
+        let global = store.load_global_config()?;
         if let Some(design) = &design {
-            design.rules.apply(&mut cfg);
+            design.rules.apply(&mut cfg, &global)?;
         }
-        let files = applied_files(store, &slug, &css, &cfg, design.as_ref())?;
+        // The guide reads the recipes, the rules and the artifacts. An error in one
+        // of them has to come before the first write.
+        let (guide, _) = common::style_guide_html(store, &slug, &cfg, &global, &css)?;
+        let mut files = vec![(store.style_guide_path(&slug), guide)];
+        files.extend(applied_files(store, &slug, &css, &cfg, design.as_ref())?);
         store::atomic_write_all(&files)?;
-        common::write_style_guide(store, &slug, &cfg, &store.load_global_config()?)?;
     }
 
     if json {

@@ -27,17 +27,17 @@ cargo kani                                     # bounded proofs; CI runs this, l
 | Feedback | One-pass script, hooks, CI matrix, `--locked`, isolated `LOOM_HOME`, fixed seeds | `scripts/`, `.github/workflows/` | `scripts/verify.sh` |
 | Judgment | Contracts and conventions no tool can decide | `AGENTS.md`, `skills/`, PR template | review |
 
-The test suite is 434 tests and takes about 16 seconds warm on a desktop machine. Keep it fast: a slow suite stops being a feedback loop.
+The test suite is 442 tests and takes about 16 seconds warm on a desktop machine. Keep it fast: a slow suite stops being a feedback loop.
 
 ## Test map
 
 | File | Tests | Covers |
 |---|---|---|
-| `src/**` modules | 317 | Unit behaviour beside the code: lexer, normalize, conformance (including the 34-case Python parity table), tokens, token index, DESIGN.md, components, style guide, gallery, diff, store, config, TUI |
-| `tests/cli_integration.rs` | 56 | The compiled binary end to end: every command, the DESIGN.md spec's own examples, the `--json` envelope, exit codes and streams, sidecars, the menu, CI's release smoke sequence, a fake `agent-browser` |
+| `src/**` modules | 321 | Unit behaviour beside the code: lexer, normalize, conformance (including the 34-case Python parity table), tokens, token index, DESIGN.md, components, style guide, gallery, diff, store, config, TUI |
+| `tests/cli_integration.rs` | 59 | The compiled binary end to end: every command, the DESIGN.md spec's own examples, the `--json` envelope, exit codes and streams, sidecars, the menu, CI's release smoke sequence, a fake `agent-browser` |
 | `tests/core_parity.rs` | 22 | The pipeline oracle: harvest → aggregate → tokens → style guide → strict check, and code → artboard → check. Loom's own generated HTML must pass loom's own gate, and the skill's example artboard must match the starter system |
 | `tests/core_purity.rs` | 1 | Structural purity: parses every `src/core` file with `syn`, flattens multiline `use` groups, ignores comments and strings, and rejects impure paths |
-| `tests/properties.rs` | 38 | Invariants over generated input: round trips (including DESIGN.md import and export), totality, span bounds, path safety, rename reversibility, deterministic checks, fuzzy ordering, the token index, recipe levels |
+| `tests/properties.rs` | 39 | Invariants over generated input: round trips (including DESIGN.md import and export), merges that keep every reference, totality, span bounds, path safety, rename reversibility, deterministic checks, fuzzy ordering, the token index, recipe levels |
 | `src/tui/app.rs` | — | Model-based proptest: no key sequence can push the cursor or category out of range, and every `Open` names a visible entry |
 | `src/tui/ui.rs` | — | One committed `insta` snapshot of the menu frame |
 

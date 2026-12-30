@@ -352,6 +352,37 @@ pub fn parse_rules_from_components_md(markdown: &str) -> (Vec<Rule>, Vec<Rule>) 
     guidance_rules(usage_rule_bullets(markdown), HashSet::new())
 }
 
+/// The id of a guidance rule with this text, before a number that sets it apart.
+fn guidance_id(polarity: RulePolarity, text: &str) -> String {
+    let prefix = match polarity {
+        RulePolarity::Do => "do",
+        RulePolarity::Dont => "dont",
+    };
+    format!("{prefix}-{}", slugify_guidance(text))
+}
+
+/// Whether a rule is as [`guidance_rules`] made it, for a list of `count` texts:
+/// nobody gave it another id, other words or a check. The number in an id only
+/// tells rules of one list apart, or one of them from a rule that was there.
+pub fn is_untouched_guidance(rule: &Rule, polarity: RulePolarity, count: usize) -> bool {
+    let base = guidance_id(polarity, &rule.text);
+    let is_made = |rest: &str| {
+        let number = rest.strip_prefix('-').and_then(|n| n.parse::<usize>().ok());
+        let number = number.filter(|n| rest == format!("-{n}"));
+        rest.is_empty() || number.is_some_and(|n| (2..=count + 1).contains(&n))
+    };
+    rule.enforce.is_none() && rule.id.strip_prefix(&base).is_some_and(is_made)
+}
+
+/// The ids that a new rule of a system cannot take. A rule of a lower layer
+/// with the same id would lose its text to the new one and give it its check.
+pub fn taken_rule_ids(global: &GlobalConfig, system: &SystemConfig) -> Result<HashSet<String>> {
+    let lower = merged_rules(Some(global), None)?;
+    let own = system.rules.iter().map(|rule| rule.id.clone());
+    let ids = lower.iter().map(|rule| rule.id.clone()).chain(own);
+    Ok(ids.chain(system.rules.disable.iter().cloned()).collect())
+}
+
 /// Guidance rules for these texts, with ids that are not in `used_ids`.
 pub fn guidance_rules(
     texts: Vec<(RulePolarity, String)>,
@@ -361,12 +392,7 @@ pub fn guidance_rules(
     let mut dont_rules = Vec::new();
 
     for (polarity, text) in texts {
-        let slug = slugify_guidance(&text);
-        let prefix = match polarity {
-            RulePolarity::Do => "do",
-            RulePolarity::Dont => "dont",
-        };
-        let base = format!("{prefix}-{slug}");
+        let base = guidance_id(polarity, &text);
         let mut id = base.clone();
         let mut n = 2;
         while used_ids.contains(&id) {

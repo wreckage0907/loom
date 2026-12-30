@@ -4,7 +4,7 @@
 use serde::Serialize;
 
 use crate::cli::ExportFormat;
-use crate::config::{merge_for_system, RuleLayer};
+use crate::config::{MergedRule, Rule, RuleLayer, RulePolarity};
 use crate::core::design_md::{write, Note, Source};
 use crate::error::Result;
 use crate::output;
@@ -30,12 +30,22 @@ pub(crate) fn run(
     let cfg = store.load_system_config(&slug)?;
     let tokens_css = common::read_tokens_css(store, &slug)?;
     let components = store.load_components(&slug)?;
-    let merged = merge_for_system(&store.load_global_config()?, &cfg)?;
-    // The rules of Loom itself and of this machine are not part of the system.
-    let rules: Vec<_> = merged
-        .iter()
-        .filter(|rule| rule.source_layer == RuleLayer::System)
-        .collect();
+    // Not the merged rules: those of Loom itself and of this machine are not part
+    // of the system, and neither are the words that its rules take from them.
+    let own = |rules: &[Rule], polarity| -> Vec<MergedRule> {
+        let rules = rules.iter().filter(|r| !cfg.rules.disable.contains(&r.id));
+        let rules = rules.map(|rule| MergedRule {
+            id: rule.id.clone(),
+            text: rule.text.clone(),
+            enforce: rule.enforce.clone(),
+            polarity,
+            source_layer: RuleLayer::System,
+        });
+        rules.collect()
+    };
+    let mut rules = own(&cfg.rules.do_rules, RulePolarity::Do);
+    rules.extend(own(&cfg.rules.dont_rules, RulePolarity::Dont));
+    let rules: Vec<_> = rules.iter().collect();
     let recipes: Vec<_> = components
         .iter()
         .flat_map(|set| &set.components)

@@ -1622,6 +1622,274 @@ fn diff_design_md_only_adds_to_a_system_from_elsewhere() {
 }
 
 #[test]
+fn diff_design_md_keeps_the_tokens_that_others_point_to() {
+    let ws = Workspace::new();
+    let file = |name: &str, colors: &str| {
+        ws.file(
+            name,
+            &format!("---\nname: A\ncolors: {{ {colors} }}\n---\n"),
+        )
+    };
+    let path_of = |slug: &str| ws.system_dir(slug).join("tokens.css");
+    let edit = |slug: &str, from: &str, to: &str| {
+        let css = read(path_of(slug));
+        assert!(css.contains(from), "{from} in {css}");
+        fs::write(path_of(slug), css.replace(from, to)).unwrap();
+    };
+    let apply = |slug: &str, path: &str| {
+        ws.success_json(&["diff", slug, "--fresh", path, "--apply", "--json"])
+    };
+    let nothing = |report: &Value| {
+        for kind in ["added", "removed", "changed", "renamed", "conflicts"] {
+            assert_eq!(report[kind], serde_json::json!([]), "{kind} in {report}");
+        }
+    };
+
+    // `--color-old` keeps its name, and the token that needs `--color-brand` gets it.
+    let css = ws.file("own.css", ":root { --color-old: red; }");
+    ws.run(&["import", &css, "--slug", "own"])
+        .assert()
+        .success();
+    let path = file("brand.md", "brand: red, link: '{colors.brand}'");
+    apply("own", &path);
+    let css = read(path_of("own"));
+    for line in [
+        "--color-old: red;",
+        "--color-brand: red;",
+        "--color-link: var(--color-brand);",
+    ] {
+        assert!(css.contains(line), "{line} in {css}");
+    }
+    nothing(&apply("own", &path)["report"]);
+
+    // Somebody deleted `--color-ink`, and the next file points a new token at it.
+    let path = file(
+        "first.md",
+        "ink: blue, light: { page: white, tint: red }, dark: { page: black, tint: pink }",
+    );
+    ws.run(&["import", &path, "--slug", "cut"])
+        .assert()
+        .success();
+    edit("cut", "  --color-ink: blue;\n", "");
+    // They also point a token and some text of their own at others.
+    edit(
+        "cut",
+        "  --color-page: white;",
+        "  --color-page: white;\n  --color-mine: var(--color-tint);\n  --label: \"var(--color-gone)\";",
+    );
+    let next = file(
+        "second.md",
+        "ink: blue, link: '{colors.ink}', light: { page: white }, dark: { page: black }",
+    );
+    let value = apply("cut", &next);
+    let css = read(path_of("cut"));
+    let (light, dark) = css.split_once("[data-theme").unwrap();
+    for line in [
+        "--color-ink: blue;",
+        "--color-link: var(--color-ink);",
+        "--color-mine: var(--color-tint);",
+        "--color-tint: red;",
+        "--label: \"var(--color-gone)\";",
+    ] {
+        assert!(light.contains(line), "{line} in {css}");
+    }
+    assert!(dark.contains("--color-tint: pink;"), "{css}");
+    let report = &value["report"];
+    assert_eq!(report["removed"], serde_json::json!([]), "{report}");
+    assert_eq!(report["added"][0][0], "--color-ink", "{report}");
+    assert_eq!(report["preserved_overrides"][0]["name"], "--color-tint");
+
+    // Nothing in the system was made up, so the file can still change all of it.
+    let again = apply("cut", &next);
+    nothing(&again["report"]);
+    nothing(&again["dark"]);
+    let green = file(
+        "third.md",
+        "ink: blue, link: green, light: { page: white }, dark: { page: black }",
+    );
+    apply("cut", &green);
+    assert!(read(path_of("cut")).contains("--color-link: green;"));
+    ws.run(&["doctor"]).assert().success();
+
+    // Two sides that are fine on their own can point at each other.
+    let two = file("two.md", "a: red, b: blue");
+    ws.run(&["import", &two, "--slug", "two"])
+        .assert()
+        .success();
+    edit("two", "--color-a: red", "--color-a: var(--color-b)");
+    let circle = file("circle.md", "a: red, b: '{colors.a}'");
+    let shown = ws.success_json(&["diff", "two", "--fresh", &circle, "--json"]);
+    assert_eq!(shown["notes"][0]["path"], "--color-a", "{shown}");
+    let before = files_in(&ws.system_dir("two"));
+    let error = ws.failure_json(&["diff", "two", "--fresh", &circle, "--apply"], "", 2);
+    let message = error["message"].as_str().unwrap();
+    assert!(message.contains("`--color-a`, `--color-b`"), "{error}");
+    assert_eq!(files_in(&ws.system_dir("two")), before);
+}
+
+#[test]
+fn diff_apply_refuses_what_it_would_lose() {
+    let ws = Workspace::new();
+    let path = ws.file("DESIGN.md", DESIGN_MD);
+    ws.run(&["import", &path]).assert().success();
+    let dir = ws.system_dir("night-day");
+    let css = read(dir.join("tokens.css"));
+
+    // A value for one theme or one part of a page is not the value of the token.
+    let scoped = format!("{css}\n.sepia {{ --color-ink: brown; }}\n");
+    fs::write(dir.join("tokens.css"), &scoped).unwrap();
+    let before = files_in(&dir);
+    let value = ws.success_json(&["diff", "night-day", "--fresh", &path, "--json"]);
+    assert_eq!(
+        value["report"]["preserved_overrides"],
+        serde_json::json!([])
+    );
+    let css_file = ws.file("next.css", ":root { --color-ink: #222; }");
+    for fresh in [&path, &css_file] {
+        let args = [
+            "diff",
+            "night-day",
+            "--fresh",
+            fresh,
+            "--apply",
+            "--write-audit",
+        ];
+        let error = ws.failure_json(&args, "", 2);
+        assert!(
+            error["message"].as_str().unwrap().contains("`.sepia`"),
+            "{error}"
+        );
+    }
+    assert_eq!(files_in(&dir), before);
+    // So is one that holds in most browsers, or that a theme does not have.
+    for (rule, named) in [
+        (
+            "@supports (color: oklch(0 0 0)) { :root { --color-ink: brown; } }",
+            "`@supports",
+        ),
+        (
+            "@layer base { :root { --color-ink: brown; } }",
+            "`@layer base",
+        ),
+        (
+            ":root:not(.sepia) { --color-ink: brown; }",
+            "`:root:not(.sepia)`",
+        ),
+        (":root, .card { --color-ink: brown; }", "`:root, .card`"),
+        (
+            ".light { --color-glow: brown; }",
+            "`--color-glow` in the light theme only",
+        ),
+    ] {
+        fs::write(dir.join("tokens.css"), format!("{css}\n{rule}\n")).unwrap();
+        let before = files_in(&dir);
+        let error = ws.failure_json(&["diff", "night-day", "--fresh", &path, "--apply"], "", 2);
+        assert!(
+            error["message"].as_str().unwrap().contains(named),
+            "{error}"
+        );
+        assert_eq!(files_in(&dir), before);
+    }
+
+    // A system that cannot be drawn afterwards is not half updated either.
+    fs::write(dir.join("tokens.css"), &css).unwrap();
+    let artifact = dir.join("artifacts/bad.html");
+    fs::create_dir_all(dir.join("artifacts")).unwrap();
+    fs::write(&artifact, b"\xff").unwrap();
+    let before = files_in(&dir);
+    let next = ws.file("next.md", &DESIGN_MD.replace("#5e6ad2", "#4455cc"));
+    ws.failure_json(&["diff", "night-day", "--fresh", &next, "--apply"], "", 2);
+    assert_eq!(files_in(&dir), before);
+    fs::remove_file(&artifact).unwrap();
+    fs::create_dir_all(dir.join("components")).unwrap();
+    fs::write(dir.join("components/components.yaml"), "garbage: 1\n").unwrap();
+    let before = files_in(&dir);
+    ws.failure_json(&["diff", "night-day", "--fresh", &next, "--apply"], "", 2);
+    assert_eq!(files_in(&dir), before);
+
+    // Neither is one that a file with no usable value would empty.
+    let empty = ws.file("empty.md", "---\ncolors: { ink: '{colors.ink}' }\n---\n");
+    let error = ws.failure_json(&["diff", "night-day", "--fresh", &empty, "--apply"], "", 2);
+    assert!(
+        error["message"].as_str().unwrap().contains("in a circle"),
+        "{error}"
+    );
+    assert_eq!(files_in(&dir), before);
+}
+
+#[test]
+fn design_md_rules_stay_apart_from_the_rules_of_others() {
+    let ws = Workspace::new();
+    let global = "version: 1\nrules:\n  do:\n  - id: do-use-gradients\n    text: Keep the internal brand.\n    enforce: { kind: forbid_css_prop, prop: opacity }\n";
+    fs::create_dir_all(ws.loom_home()).unwrap();
+    fs::write(ws.loom_home().join("loom.yaml"), global).unwrap();
+    let file = |name: &str, rules: &str| {
+        let text =
+            format!("---\nname: Acme\ncolors: {{ ink: red }}\n---\n## Do's and Don'ts\n{rules}");
+        ws.file(name, &text)
+    };
+    let guidance = |id: &str| {
+        let rules = ws.success_json(&["rules", "acme", "--json"]).to_string();
+        assert!(rules.contains("Keep the internal brand."), "{rules}");
+        assert!(rules.contains(id), "{id} in {rules}");
+    };
+
+    // The global rule keeps its text, and its check does not reach the new one.
+    let first = file("DESIGN.md", "- Use gradients.\n");
+    ws.run(&["import", &first]).assert().success();
+    guidance("do-use-gradients-2");
+    let exported = ws.success_json(&["export", "acme", "--format", "design-md", "--json"]);
+    assert_eq!(exported["notes"], serde_json::json!([]));
+
+    // Somebody writes the same words as a rule of their own. It stays.
+    let config = ws.system_dir("acme").join("loom.yaml");
+    let own = read(&config).replace(
+        "    text: Use gradients.\n",
+        "    text: Use gradients.\n  - id: local\n    text: Use gradients.\n",
+    );
+    fs::write(&config, own).unwrap();
+    let none = file("none.md", "- Use space.\n");
+    ws.run(&["diff", "acme", "--fresh", &none, "--apply"])
+        .assert()
+        .success();
+    let rules = read(&config);
+    assert!(
+        rules.contains("id: local") && !rules.contains("gradients-2"),
+        "{rules}"
+    );
+
+    // A diff picks the id with the same care.
+    ws.run(&["diff", "acme", "--fresh", &first, "--apply"])
+        .assert()
+        .success();
+    let own = read(&config).replace("  - id: local\n    text: Use gradients.\n", "");
+    fs::write(&config, own).unwrap();
+    ws.run(&["diff", "acme", "--fresh", &none, "--apply"])
+        .assert()
+        .success();
+    ws.run(&["diff", "acme", "--fresh", &first, "--apply"])
+        .assert()
+        .success();
+    guidance("do-use-gradients-2");
+
+    // An export has none of the words that a system rule takes from a global one.
+    let mut own = read(&config);
+    own.truncate(own.find("rules:").unwrap());
+    own.push_str("rules:\n  do:\n  - id: do-use-gradients\n    enforce: { kind: forbid_css_prop, prop: display }\n");
+    fs::write(&config, own).unwrap();
+    let exported = ws.success_json(&["export", "acme", "--format", "design-md", "--json"]);
+    assert!(!exported.to_string().contains("internal"), "{exported}");
+    assert_eq!(exported["notes"][0]["reason"], "a rule with no text");
+    let own = read(&config).replace("do-use-gradients", "legend-required-for-gaps");
+    fs::write(&config, own).unwrap();
+    let exported = ws.success_json(&["export", "acme", "--format", "design-md", "--json"]);
+    assert_eq!(
+        exported["notes"][0]["reason"], "a rule with no text",
+        "{exported}"
+    );
+}
+
+#[test]
 fn import_legacy_is_non_destructive_and_seeds_rules() {
     let ws = Workspace::new();
     let legacy = ws.work.path().join("legacy/penny");

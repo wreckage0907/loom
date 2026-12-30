@@ -1,13 +1,15 @@
 //! `loom import <path>` — a system from a DESIGN.md, a token file or a legacy
 //! system. The source is never modified.
 
-use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 
 use serde::Serialize;
 
-use crate::config::{guidance_rules, parse_rules_from_components_md, SourceType, SystemConfig};
+use crate::config::{
+    guidance_rules, parse_rules_from_components_md, taken_rule_ids, GlobalConfig, SourceType,
+    SystemConfig,
+};
 use crate::core::design_md::Note;
 use crate::core::tokens::{parse_tokens_css, token_doc_to_json};
 use crate::error::{LoomError, Result};
@@ -186,6 +188,7 @@ fn design_slug(source: &Path, file: &DesignFile) -> Result<String> {
 fn write_design_system(
     store: &LoomStore,
     cfg: &SystemConfig,
+    global: &GlobalConfig,
     file: &DesignFile,
 ) -> Result<common::StyleGuideWritten> {
     let css = &file.doc.tokens_css;
@@ -194,7 +197,7 @@ fn write_design_system(
     files.push((store.imported_design_path(&cfg.slug), file.text.clone()));
     store::atomic_write_all(&files)?;
     store.save_system_config(cfg)?;
-    common::write_style_guide(store, &cfg.slug, cfg, &store.load_global_config()?)
+    common::write_style_guide(store, &cfg.slug, cfg, global)
 }
 
 fn import_design_md(
@@ -214,6 +217,7 @@ fn import_design_md(
 
     let name = name.or(file.doc.name.as_deref());
     let name = name.map_or_else(|| common::title_from_slug(&slug), str::to_string);
+    let global = store.load_global_config()?;
     let mut cfg = SystemConfig::new(&slug, name);
     cfg.description.clone_from(&file.doc.description);
     cfg.source.source_type = SourceType::Import;
@@ -226,12 +230,12 @@ fn import_design_md(
     cfg.source.imported_at = Some(now.clone());
     cfg.source.updated_at = Some(now);
     (cfg.rules.do_rules, cfg.rules.dont_rules) =
-        guidance_rules(file.doc.rules.clone(), HashSet::new());
+        guidance_rules(file.doc.rules.clone(), taken_rule_ids(&global, &cfg)?);
 
     store.ensure_initialized()?;
     let dir = store.system_dir(&slug);
     common::claim_dir(&dir, "loom import")?;
-    let guide = write_design_system(store, &cfg, &file).inspect_err(|_| {
+    let guide = write_design_system(store, &cfg, &global, &file).inspect_err(|_| {
         // This run created the folder. Left behind, it would block a retry.
         let _ = fs::remove_dir_all(&dir);
     })?;

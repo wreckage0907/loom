@@ -8,14 +8,13 @@ use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, T
 use serde_yaml_ng::{Mapping, Value};
 
 use super::values::{css_value, Wants};
-use super::{clean_name, Note, Prop, Section, STRUCTURAL, VERSION};
+use super::{clean_name, Note, Prop, Section, MAX_REFERENCES, STRUCTURAL, VERSION};
 use crate::config::RulePolarity;
 use crate::core::styleguide::is_safe_var_name;
 use crate::core::token_index::one_line;
 
-/// Limits from the spec.
+/// How deep the spec lets groups go.
 const MAX_GROUPS: usize = 20;
-const MAX_REFERENCES: usize = 10;
 
 /// What a DESIGN.md holds, in Loom's terms.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -106,20 +105,25 @@ pub fn read(text: &str) -> Result<DesignDoc, Rejection> {
             _ => notes.push(Note::new(key, "not a DESIGN.md token section")),
         }
     }
-    if tokens.leaves.is_empty() {
+    let Some(css) = tokens.render(&mut notes) else {
+        let mut message = "this DESIGN.md has no design tokens that Loom can read".to_owned();
+        let of_token = |note: &&Note| Section::ALL.iter().any(|s| note.path.starts_with(s.key()));
+        if let Some(Note { path, reason }) = notes.iter().find(of_token) {
+            let _ = write!(message, " (`{path}`: {reason})");
+        }
         return Err(Rejection::new(
-            "this DESIGN.md has no design tokens that Loom can read",
+            message,
             "Add `colors`, `typography`, `rounded` or `spacing` as YAML front matter (https://github.com/google-labs-code/design.md), or run `loom init <slug>` and write tokens.css from the prose.",
         ));
-    }
-
-    let css = tokens.render(&mut notes);
+    };
     let names = tokens.names();
-    let rules: Vec<_> = prose
-        .rules
-        .into_iter()
-        .map(|(polarity, text)| (polarity, with_token_names(&text, &names)))
-        .collect();
+    let mut rules = Vec::new();
+    for (polarity, text) in prose.rules {
+        let rule = (polarity, with_token_names(&text, &names));
+        if !rules.contains(&rule) {
+            rules.push(rule);
+        }
+    }
     if prose.has_rules_section && rules.is_empty() {
         notes.push(Note::new(
             "Do's and Don'ts",
@@ -278,7 +282,8 @@ fn is_rules_heading(title: &str) -> bool {
 /// to be the label, so that a sentence that starts with "Do" is not one.
 fn label(text: &str, whole: bool) -> Option<RulePolarity> {
     let text = text.trim_matches(|c: char| !c.is_alphanumeric());
-    let found = static_regex!(r"(?i)^(?:(do['’]?s?)|do not|don['’]?t['’]?s?|avoid|never)\b")
+    // The first alternative that matches wins, so "do not" comes before "do".
+    let found = static_regex!(r"(?i)^(?:do not|don['’]?t['’]?s?|avoid|never|(do['’]?s?))\b")
         .captures(text)?;
     if whole && found[0].len() != text.len() {
         return None;
@@ -505,7 +510,8 @@ impl Tokens {
             .then_some(found)
     }
 
-    fn render(&self, notes: &mut Vec<Note>) -> String {
+    /// The `tokens.css`, or `None` when no token has a value.
+    fn render(&self, notes: &mut Vec<Note>) -> Option<String> {
         let mut light = String::new();
         let mut dark = String::new();
         let mut section = None;
@@ -532,6 +538,9 @@ impl Tokens {
             }
             let _ = writeln!(block, "  {}: {value};", leaf.name);
         }
+        if light.is_empty() && dark.is_empty() {
+            return None;
+        }
         // The strict gate takes a zero or a transparent only from a token.
         let structural = [
             (has_zero, "--spacing-0", "0px"),
@@ -550,7 +559,7 @@ impl Tokens {
         if !dark.is_empty() {
             let _ = write!(css, "\n[data-theme=\"dark\"] {{\n{dark}}}\n");
         }
-        css
+        Some(css)
     }
 }
 
@@ -778,6 +787,11 @@ mod tests {
             ("# Prose\n\n---\n\nMore", "this DESIGN.md has no design tokens that Loom can read"),
             ("---\ncolors: {}\n---", "this DESIGN.md has no design tokens that Loom can read"),
             ("---\ncolors: { a: red }\n", "the YAML front matter never ends"),
+            // Tokens that are there and cannot be used are no better than none.
+            (
+                "---\ncolors: { a: '{colors.a}' }\nrounded: { b: 50% }\n---",
+                "this DESIGN.md has no design tokens that Loom can read (`colors.a`: its references go in a circle, or through more than 10 tokens)",
+            ),
             (
                 "---\nname: A\ndescription: calm: quiet\n---\n",
                 "invalid YAML in the DESIGN.md: mapping values are not allowed in this context at line 3 column 18",
@@ -828,6 +842,15 @@ mod tests {
             (
                 "## Dos and Don'ts\n\n**Do:**\n\n- One\n\n**Don't:**\n\n- Two\n\nDo not forget the last list, which is on the same side.\n\n- Three\n\n## Other\n\n- Not a rule\n",
                 vec![(Do, "One"), (Dont, "Two"), (Dont, "Three")],
+            ),
+            (
+                "## Do's and Don'ts\n\n### Do not\n\n- One\n\n**Do not:**\n\n- Two\n\n**Do**\n\n- Three\n",
+                vec![(Dont, "One"), (Dont, "Two"), (Do, "Three")],
+            ),
+            // The same words on the same side are one rule.
+            (
+                "## Do's and Don'ts\n### Do\n- One\n- One\n### Don't\n- One\n",
+                vec![(Do, "One"), (Dont, "One")],
             ),
             // A list in a rule is part of it, and a rule has words.
             (

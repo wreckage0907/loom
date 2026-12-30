@@ -6,7 +6,7 @@ use std::fmt::Write as _;
 use serde_yaml_ng::{Mapping, Value};
 
 use super::values::{css_value, yaml_value, Wants};
-use super::{clean_name, Note, Prop, Section, VERSION};
+use super::{clean_name, Note, Prop, Section, MAX_REFERENCES, VERSION};
 use crate::config::{MergedRule, RulePolarity};
 use crate::core::components::ComponentSpec;
 use crate::core::styleguide::palette::single_call;
@@ -154,12 +154,17 @@ struct Token<'a> {
     light: Option<&'a str>,
     /// The same for the dark theme, when that changes it.
     dark: Option<&'a str>,
+    /// Whether the dark theme has no value for it at all.
+    light_only: bool,
     comment: Option<String>,
 }
 
 impl<'a> Token<'a> {
     fn raw(&self, dark: bool) -> Option<&'a str> {
-        self.dark.filter(|_| dark).or(self.light)
+        match dark {
+            true => self.dark.or(self.light.filter(|_| !self.light_only)),
+            false => self.light,
+        }
     }
 
     fn in_prose(&self) -> String {
@@ -237,6 +242,7 @@ impl<'a> Tokens<'a> {
                 group,
                 light: values.light,
                 dark: values.dark,
+                light_only: values.light_only,
                 comment: values.comment.map(one_line).filter(|text| says_more(text)),
             });
         }
@@ -247,10 +253,19 @@ impl<'a> Tokens<'a> {
 
     /// The value in one theme after following `var()`.
     fn literal(&self, token: &Token<'a>, dark: bool) -> Option<&'a str> {
+        self.follow(token, dark).map(|(value, _)| value)
+    }
+
+    /// How many times `var()` is followed to get to the value.
+    fn references(&self, token: &Token<'a>, dark: bool) -> usize {
+        self.follow(token, dark).map_or(0, |(_, count)| count)
+    }
+
+    fn follow(&self, token: &Token<'a>, dark: bool) -> Option<(&'a str, usize)> {
         let mut value = token.raw(dark)?;
-        for _ in 0..=self.all.len() {
+        for count in 0..=self.all.len() {
             let Some((target, fallback)) = variable(value) else {
-                return Some(value);
+                return Some((value, count));
             };
             let next = self.by_name.get(target).map(|&at| &self.all[at]);
             value = next.and_then(|token| token.raw(dark)).or(fallback)?;
@@ -304,6 +319,12 @@ impl<'a> Tokens<'a> {
                 }
             }
         }
+        for token in self.all.iter().filter(|token| token.light_only) {
+            if placed.get(token.name).is_some_and(|place| !place.themed) {
+                let reason = "only the light theme has it, and a DESIGN.md gives it to both";
+                notes.push(Note::new(token.name, reason));
+            }
+        }
         // A token cannot stand beside a group with the same name.
         if placed.values().any(|place| place.themed) {
             for place in placed.values_mut() {
@@ -329,15 +350,21 @@ impl<'a> Tokens<'a> {
         };
         let value = |dark| match (token.raw(dark), self.literal(token, dark)) {
             (None, _) => Ok(None),
-            (Some(raw), None) => Err(format!("`{raw}` has no value")),
+            (Some(raw), None) => {
+                let theme = if dark { "dark" } else { "light" };
+                Err(format!("`{raw}` has no value in the {theme} theme"))
+            }
             (Some(_), Some(literal)) => css_value(wants, literal)
                 .map(Some)
                 .ok_or_else(|| format!("`{literal}` is not {}", wants.expected())),
         };
         let values = [value(false)?, value(true)?];
-        let themed = values[0] != values[1];
+        let mut themed = values[0] != values[1];
         if themed && section != Section::Colors {
-            return Err("only colors can differ between the themes".to_owned());
+            if !token.light_only {
+                return Err("only colors can differ between the themes".to_owned());
+            }
+            themed = false;
         }
         Ok(Place {
             section,
@@ -404,7 +431,8 @@ impl<'a> Tokens<'a> {
             .and_then(variable)
             .and_then(|(target, _)| placed.get(target))
             .filter(|target| place.section.keeps_aliases() && target.section == place.section)
-            .filter(|target| target.values[usize::from(dark)].as_deref() == Some(literal));
+            .filter(|target| target.values[usize::from(dark)].as_deref() == Some(literal))
+            .filter(|_| self.references(token, dark) <= MAX_REFERENCES);
         Some(match target {
             Some(target) => format!("{{{}}}", target.path(target.theme(dark))).into(),
             None => {
@@ -622,6 +650,54 @@ spacing:
 "
         );
         assert_eq!(notes, [""; 0]);
+    }
+
+    #[test]
+    fn a_light_token_is_not_given_to_the_dark_theme() {
+        let (yaml, notes) = yaml(
+            ".light { --color-ink: red; --radius-a: 4px }
+             :root { --color-page: var(--color-ink, black); --color-line: var(--color-ink) }
+             .dark { --color-glow: #0ff }",
+        );
+        assert_eq!(
+            yaml,
+            "colors:
+  light:
+    ink: red
+    page: '{colors.light.ink}'
+  dark:
+    page: black
+    glow: '#0ff'
+rounded:
+  a: 4px
+"
+        );
+        assert_eq!(
+            notes,
+            [
+                "--color-line: in the prose only, because `var(--color-ink)` has no value in the dark theme",
+                "--radius-a: only the light theme has it, and a DESIGN.md gives it to both",
+            ]
+        );
+        // With no dark theme, the light one is all there is.
+        let (yaml, notes) = super::tests::yaml(".light { --color-ink: red }");
+        assert_eq!((yaml.as_str(), notes.len()), ("colors:\n  ink: red\n", 0));
+    }
+
+    #[test]
+    fn a_long_chain_is_cut_where_the_format_stops() {
+        let links = |count: usize| {
+            let links = (0..count).map(|i| format!("--color-c{i}: var(--color-c{});", i + 1));
+            let css: String = links.collect();
+            written(&format!(":root {{ {css} --color-c{count}: red }}")).markdown
+        };
+        assert!(links(10).contains("c0: '{colors.c1}'"));
+        let long = links(12);
+        assert!(
+            long.contains("c0: red\n  c1: red\n  c2: '{colors.c3}'"),
+            "{long}"
+        );
+        assert_eq!(read(&long).unwrap().notes, []);
     }
 
     #[test]

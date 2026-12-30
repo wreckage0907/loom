@@ -73,6 +73,8 @@ pub(super) struct TokenValues<'a> {
     pub light: Option<&'a str>,
     /// Set only when the dark theme changes the value.
     pub dark: Option<&'a str>,
+    /// Whether the file has a dark theme, and this token no value in it.
+    pub light_only: bool,
     /// Where the token has other values, as in [`ScopedValues`].
     pub scopes: Vec<&'a str>,
     pub comment: Option<&'a str>,
@@ -102,12 +104,15 @@ pub struct TokenIndex {
     light: Declared,
     dark: Declared,
     scoped: Vec<(String, Declared)>,
+    /// The rules that do more than declare tokens for the page in a theme.
+    conditional: Vec<String>,
 }
 
 impl TokenIndex {
     pub fn new(tokens_css: &str) -> Self {
         let (mut any, mut light, mut dark) = (Declared::new(), Declared::new(), Declared::new());
         let mut scoped: Vec<(String, Declared)> = Vec::new();
+        let mut conditional: Vec<String> = Vec::new();
         let mut around: Vec<String> = Vec::new();
         let doc = walk_tokens_css(tokens_css, &mut |step| match step {
             TokenStep::Enter(prelude) => around.push(one_line(prelude)),
@@ -116,7 +121,15 @@ impl TokenIndex {
             }
             TokenStep::Rule(_, []) => {}
             TokenStep::Rule(selector, tokens) => {
-                let target = match reach(&around, selector) {
+                let (reach, is_plain) = reach(&around, selector);
+                if !is_plain {
+                    let rule = around.iter().cloned().chain([one_line(selector)]);
+                    let rule = rule.collect::<Vec<_>>().join(" ");
+                    if !conditional.contains(&rule) {
+                        conditional.push(rule);
+                    }
+                }
+                let target = match reach {
                     Reach::Page(None) => &mut any,
                     Reach::Page(Some(TokenTheme::Light)) => &mut light,
                     Reach::Page(Some(TokenTheme::Dark)) => &mut dark,
@@ -143,7 +156,40 @@ impl TokenIndex {
             light,
             dark,
             scoped,
+            conditional,
         }
+    }
+
+    /// The page-wide values in the light theme, and those that the dark theme
+    /// declares or that differ in it.
+    pub fn themes(&self) -> [BTreeMap<String, String>; 2] {
+        let values = |tokens: Vec<&Declared>| {
+            let tokens = tokens.into_iter().flatten();
+            tokens
+                .map(|(name, token)| (name.clone(), token.value.clone()))
+                .collect::<BTreeMap<_, _>>()
+        };
+        let light = values(vec![&self.any, &self.light]);
+        let mut dark = values(vec![&self.any, &self.dark]);
+        dark.retain(|name, _| self.dark.contains_key(name) || self.light.contains_key(name));
+        [light, dark]
+    }
+
+    /// What a file with only a light and a dark theme cannot say: the rules that
+    /// hold under some other condition, and the tokens that the dark theme lacks.
+    pub fn beyond_themes(&self) -> Vec<String> {
+        let light_only = self.light.keys().filter(|name| self.is_light_only(name));
+        let light_only = light_only.map(|name| format!("`{name}` in the light theme only"));
+        let conditional = self.conditional.iter().map(|rule| format!("`{rule}`"));
+        conditional.chain(light_only).collect()
+    }
+
+    /// Whether the file has a dark theme, and this token no value in it.
+    fn is_light_only(&self, name: &str) -> bool {
+        self.light.contains_key(name)
+            && !self.dark.is_empty()
+            && !self.any.contains_key(name)
+            && !self.dark.contains_key(name)
     }
 
     /// Every token once, in exactly one group. Groups are never empty.
@@ -221,6 +267,7 @@ impl TokenIndex {
         TokenValues {
             light: light.map(|token| token.value.as_str()),
             dark: dark.map(|token| token.value.as_str()),
+            light_only: self.is_light_only(name),
             scopes: scoped
                 .filter(|(_, declared)| declared.contains_key(name))
                 .map(|(scope, _)| scope.as_str())
@@ -301,21 +348,27 @@ fn holds_today(prelude: &str) -> bool {
         && !static_regex!(r"(?i)^@supports\b.*\bnot\b").is_match(prelude)
 }
 
-/// Where a rule applies, given the at-rules around it.
-fn reach(around: &[String], selector: &str) -> Reach {
-    let mut asked = None;
+/// Where a rule applies, given the at-rules around it, and whether that is all
+/// there is to say about it. A rule in `@supports` or with `:not(…)` is read as
+/// if its condition holds, which is right to look at and wrong to write back.
+fn reach(around: &[String], selector: &str) -> (Reach, bool) {
+    let (mut asked, mut is_plain) = (None, true);
     for prelude in around {
         let scheme = static_regex!(
             r"(?i)^@media\s*(?:(?:only\s+)?(?:all|screen)\s+and\s*)?\(\s*prefers-color-scheme\s*:\s*(light|dark)\s*\)$"
         );
         if let Some(scheme) = scheme.captures(prelude) {
             asked = Some(theme_named(&scheme[1]));
-        } else if !holds_today(prelude) {
-            return Reach::Scoped;
+        } else if holds_today(prelude) {
+            is_plain = false;
+        } else {
+            return (Reach::Scoped, false);
         }
     }
     // `:root:not(.dark)` leaves a theme out and names none.
-    let selector = static_regex!(r"(?i):not\((?:[^()]|\([^()]*\))*\)").replace_all(selector, "");
+    let not = static_regex!(r"(?i):not\((?:[^()]|\([^()]*\))*\)");
+    is_plain &= !not.is_match(selector);
+    let selector = not.replace_all(selector, "");
     let selector = static_regex!(r"(?i):(?:is|where)\(|\)").replace_all(&selector, " ");
     let marker =
         static_regex!(r#"(?i)\[data-theme\s*=\s*["']?(light|dark)["']?\s*\]|\.(light|dark)\b"#);
@@ -325,14 +378,19 @@ fn reach(around: &[String], selector: &str) -> Reach {
         let rest = marker.replace_all(part, "");
         if page.replace_all(&rest, "").is_empty() {
             let named = marker.captures(part).and_then(|m| m.get(1).or(m.get(2)));
-            themes.push(named.map(|named| theme_named(named.as_str())).or(asked));
+            let named = named.map(|named| theme_named(named.as_str()));
+            is_plain &= named.is_none() || asked.is_none() || named == asked;
+            themes.push(named.or(asked));
+        } else {
+            is_plain = false;
         }
     }
-    match themes[..] {
+    let reach = match themes[..] {
         [] => Reach::Scoped,
         [first, ref rest @ ..] if rest.iter().all(|theme| *theme == first) => Reach::Page(first),
         _ => Reach::Page(None),
-    }
+    };
+    (reach, is_plain)
 }
 
 fn theme_named(name: &str) -> TokenTheme {
