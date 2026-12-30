@@ -6,7 +6,7 @@ Rust CLI that owns design systems in a global store (`~/.loom/`) and gates HTML/
 ```bash
 cargo build                                    # binary: target/debug/loom
 scripts/verify.sh                              # one pass: fmt-check + clippy + hygiene + tests
-cargo test --locked                            # 408 tests: unit + integration + parity + properties (~16s warm)
+cargo test --locked                            # 442 tests: unit + integration + parity + properties (~16s warm)
 cargo fmt --all -- --check
 cargo clippy --all-targets --locked -- -D warnings
 scripts/hygiene.sh                             # banners, task markers, commented-out code, core purity
@@ -26,7 +26,7 @@ Each layer is deterministic: same input, same verdict, on any machine. The deep 
 |---|---|---|
 | Shape | pure core; data-carrying enums (`Kind`, `TokenTheme`, `NameProblem`); `deny_unknown_fields`; validated names | `cargo clippy`, `scripts/hygiene.sh` |
 | Static | `rustfmt.toml`; clippy denies (`unsafe`, `unwrap`, `expect`, `panic`, `dbg!`, `todo!`); hygiene; `tests/core_purity.rs` AST guard; shellcheck; YAML/TOML checks | `pre-commit run --all-files`, `cargo test` |
-| Tests | 408: unit (301, including TUI tests, snapshot and the 34-case Python table), CLI integration (50), core parity (22), proptest (34), core purity AST (1) | `cargo test --locked` |
+| Tests | 442: unit (321, including TUI tests, snapshot and the 34-case Python table), CLI integration (59), core parity (22), proptest (39), core purity AST (1) | `cargo test --locked` |
 | Formal | 4 Kani proofs: accepted names are safe path segments, slug ⇒ artifact name, kind round-trip | `cargo kani` (CI) |
 | Runtime | exit-code contract (`0–4`), `{ok:false,error:{…,fix}}` envelope, `loom doctor`, the strict self-gate, release smoke test | `cargo test`, CI `build` |
 | Feedback | `scripts/verify.sh`, pre-commit on commit/push, CI matrix, `--locked`, isolated `LOOM_HOME`, fixed seeds, ~16s warm suite | `scripts/verify.sh`, CI |

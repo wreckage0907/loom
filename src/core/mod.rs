@@ -23,6 +23,7 @@ pub mod code_extract;
 pub mod components;
 pub mod conformance;
 pub mod css_lexer;
+pub mod design_md;
 pub mod diff;
 pub mod fuzzy;
 pub mod gallery;

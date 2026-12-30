@@ -513,6 +513,133 @@ pub fn diff_three_way(baseline: &TokenMap, current: &TokenMap, fresh: &TokenMap)
     report
 }
 
+/// The tokens of the light theme, and what the dark theme changes.
+pub type Themes<'a> = [&'a TokenMap; 2];
+
+fn in_theme<'a>([light, dark]: Themes<'a>, is_dark: bool, name: &str) -> Option<&'a String> {
+    let own = dark.get(name).filter(|_| is_dark);
+    own.or_else(|| light.get(name))
+}
+
+/// The tokens that a value reads with `var()`. A string can hold the same
+/// characters and reads nothing.
+fn references(value: &str) -> impl Iterator<Item = &str> {
+    let found = static_regex!(r#"(?i)"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|var\(\s*(--[^\s(),]+)"#)
+        .captures_iter(value);
+    found.filter_map(|found| found.get(1).map(|name| name.as_str()))
+}
+
+/// Merging goes name by name, so one side can drop a token that a token of the
+/// other side reads. Such a token stays, with the value of the side that reads
+/// it, and both reports say so.
+///
+/// Returns the tokens that read themselves once the two sides are together. No
+/// value of either side is right for those, so a person has to choose.
+pub fn keep_targets(
+    [light, dark]: [&mut DiffReport; 2],
+    current: Themes,
+    fresh: Themes,
+) -> Vec<String> {
+    loop {
+        let merged = [&light.merged, &dark.merged];
+        let mut dropped: BTreeMap<String, bool> = BTreeMap::new();
+        for (at, theme) in merged.into_iter().enumerate() {
+            for (name, value) in theme {
+                let is_own = current[at].get(name) == Some(value);
+                let side = if is_own { current } else { fresh };
+                for target in references(value) {
+                    let gone = |is_dark| {
+                        in_theme(side, is_dark, target).is_some()
+                            && in_theme(merged, is_dark, target).is_none()
+                    };
+                    // What the light theme declares holds in the dark one as well.
+                    if gone(true) || at == 0 && gone(false) {
+                        dropped.entry(target.to_owned()).or_insert(is_own);
+                    }
+                }
+            }
+        }
+        if dropped.is_empty() {
+            break;
+        }
+        for (name, is_own) in dropped {
+            let side = if is_own { current } else { fresh };
+            for (report, theme) in [&mut *light, &mut *dark].into_iter().zip(side) {
+                if let Some(value) = theme.get(&name) {
+                    report.keep(&name, value, is_own);
+                }
+            }
+        }
+    }
+    let known = circles(current);
+    let mut found = circles([&light.merged, &dark.merged]);
+    found.retain(|name| !known.contains(name));
+    found.into_iter().collect()
+}
+
+/// The tokens that read themselves in one of the themes.
+fn circles(themes: Themes) -> BTreeSet<String> {
+    let mut found = BTreeSet::new();
+    for is_dark in [false, true] {
+        let reads = |name: &str| {
+            let value = in_theme(themes, is_dark, name);
+            value.into_iter().flat_map(|value| references(value))
+        };
+        for name in themes[0].keys().chain(themes[1].keys()) {
+            let mut seen = BTreeSet::new();
+            let mut next: Vec<&str> = reads(name).collect();
+            while let Some(target) = next.pop() {
+                if seen.insert(target) {
+                    next.extend(reads(target));
+                }
+            }
+            if seen.contains(name.as_str()) {
+                found.insert(name.clone());
+            }
+        }
+    }
+    found
+}
+
+impl DiffReport {
+    /// Put a token back that the merge left out. It is the person's own, which
+    /// the fresh side dropped or renamed, or else a fresh one, which the person
+    /// deleted or has under another name.
+    fn keep(&mut self, name: &str, value: &str, is_own: bool) {
+        if self.merged.contains_key(name) {
+            return;
+        }
+        self.merged.insert(name.to_owned(), value.to_owned());
+        let renamed = self.renamed.iter().position(|token| match is_own {
+            true => token.old_name == name,
+            false => token.new_name == name,
+        });
+        let renamed = renamed.map(|at| self.renamed.remove(at));
+        if is_own {
+            self.removed.retain(|(removed, _)| removed != name);
+            self.added
+                .extend(renamed.map(|token| (token.new_name, token.value)));
+            self.preserved_overrides.push(PreservedOverride {
+                name: name.to_owned(),
+                baseline_value: value.to_owned(),
+                human_value: value.to_owned(),
+                fresh_value: String::new(),
+            });
+        } else {
+            let before = self.conflicts.len();
+            self.conflicts.retain(|token| token.name != name);
+            if renamed.is_none() && self.conflicts.len() == before {
+                self.unchanged_count = self.unchanged_count.saturating_sub(1);
+            }
+            self.removed
+                .extend(renamed.map(|token| (token.old_name, token.value)));
+            self.added.push((name.to_owned(), value.to_owned()));
+        }
+        self.added.sort();
+        self.removed.sort();
+    }
+}
+
 /// A list of `(name, value)` token pairs.
 type TokenPairs = Vec<(String, String)>;
 
@@ -703,6 +830,67 @@ mod tests {
             .iter()
             .map(|(name, value)| ((*name).to_string(), (*value).to_string()))
             .collect()
+    }
+
+    #[test]
+    fn a_token_that_the_other_side_reads_stays() {
+        let none = TokenMap::new();
+        let merge = |base: &TokenMap, current: Themes, fresh: Themes| {
+            let mut light = diff_three_way(base, current[0], fresh[0]);
+            let mut dark = diff_three_way(&none, current[1], fresh[1]);
+            let circles = keep_targets([&mut light, &mut dark], current, fresh);
+            (light, dark, circles)
+        };
+        // The file drops one token and renames another, and both are in use.
+        let base = map(&[("--color-a", "red"), ("--color-b", "blue")]);
+        let own = map(&[
+            ("--color-a", "red"),
+            ("--color-b", "blue"),
+            ("--mine", "1px solid var( --color-a )"),
+            ("--other", "var(--color-b, var(--color-gone))"),
+            ("--text", "'var(--color-c)'"),
+        ]);
+        let fresh = map(&[("--color-new", "blue"), ("--color-c", "tan")]);
+        let (light, _, circles) = merge(&base, [&own, &none], [&fresh, &none]);
+        let mut expected = own.clone();
+        expected.extend(fresh.clone());
+        assert_eq!(light.merged, expected);
+        assert!(light.removed.is_empty() && light.renamed.is_empty());
+        assert_eq!(light.added.len(), 2);
+        assert_eq!(light.preserved_overrides.len(), 2);
+        assert!(circles.is_empty());
+
+        // A token that only the dark theme has comes back there.
+        let own = map(&[("--mine", "var(--color-a)")]);
+        let glow = map(&[("--color-a", "red")]);
+        let mut light = diff_three_way(&none, &own, &none);
+        let mut dark = diff_three_way(&glow, &glow, &none);
+        keep_targets([&mut light, &mut dark], [&own, &glow], [&none, &none]);
+        assert_eq!((light.merged, dark.merged), (own, glow));
+    }
+
+    #[test]
+    fn tokens_that_end_up_in_a_circle_are_named() {
+        let none = TokenMap::new();
+        let base = map(&[("--a", "red"), ("--b", "blue"), ("--c", "tan")]);
+        let own = map(&[("--a", "var(--b)"), ("--b", "blue"), ("--c", "var(--a)")]);
+        let turned = map(&[("--a", "red"), ("--b", "var(--a)"), ("--c", "tan")]);
+        let mut light = diff_three_way(&base, &own, &turned);
+        let found = keep_targets(
+            [&mut light, &mut DiffReport::default()],
+            [&own, &none],
+            [&turned, &none],
+        );
+        assert_eq!(found, ["--a", "--b"], "`--c` only leads to it");
+
+        // Only the dark theme goes in a circle, and it is news only once.
+        let dark = map(&[("--b", "var(--a)")]);
+        for (current, names) in [([&own, &none], vec!["--a", "--b"]), ([&own, &dark], vec![])] {
+            let mut light = diff_three_way(&base, &own, &base);
+            let mut in_dark = diff_three_way(&none, current[1], &dark);
+            let found = keep_targets([&mut light, &mut in_dark], current, [&base, &dark]);
+            assert_eq!(found, names);
+        }
     }
 
     #[test]

@@ -14,6 +14,7 @@
     ├── tokens.css                 # canonical custom properties (light + dark)
     ├── tokens.json                # machine index (values, categories, frequencies)
     ├── style-guide.html           # rendered style guide
+    ├── DESIGN.imported.md         # after `loom import DESIGN.md`: the file as it was, the baseline for `loom diff`
     ├── components/                # optional page and component recipes
     │   ├── components.yaml        #   manifest: name, level, rule, real import, variants…
     │   ├── <name>.css             #   recipe CSS, token values only

@@ -1,7 +1,6 @@
 //! `loom new <kind> <name>`: create a stored artifact and its sidecar.
 
 use std::fs;
-use std::io::Read;
 use std::path::Path;
 
 use chrono::{SecondsFormat, Utc};
@@ -38,15 +37,7 @@ struct NewOutput {
 /// Read `--from`: a file, or stdin for `-`.
 fn read_source(path: &Path) -> Result<String> {
     if path == Path::new("-") {
-        let mut text = String::new();
-        std::io::stdin().read_to_string(&mut text).map_err(|err| {
-            LoomError::io(
-                "failed to read the source from stdin",
-                "Pipe UTF-8 text into `--from -`, or pass a file path.",
-                err,
-            )
-        })?;
-        return Ok(text);
+        return common::read_stdin();
     }
     common::read_text(path, "artifact source")
 }

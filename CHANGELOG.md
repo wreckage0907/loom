@@ -5,6 +5,9 @@ All notable changes to loom. Format: [Keep a Changelog](https://keepachangelog.c
 ## [Unreleased]
 
 ### Added
+- `loom import DESIGN.md` makes a system from a [DESIGN.md](https://github.com/google-labs-code/design.md) (version alpha): the YAML becomes `tokens.css`, `light` and `dark` color groups become themes, and the Do's and Don'ts become guidance rules. It lists what did not map, on stderr and as `notes` and `components` in `--json`. `loom import -` reads one from stdin, as in `curl -fsSL <raw-url> | loom import -` (#7).
+- `loom export [slug] --format design-md` prints a system as a DESIGN.md on stdout. Tokens that the format cannot hold, such as shadows, are in its prose and listed on stderr (#7).
+- `loom diff <slug> --fresh DESIGN.md` shows what a newer DESIGN.md changes in both themes and in the rules, and keeps your own edits. A token that one side drops stays when the other side points to it. In `--json` this adds `dark`, `rules` and `notes`; the output for other sources has not changed (#7).
 - Page recipes: a recipe with `level: page` in `components.yaml` is a page layout, such as a shell, a header or a form. `loom context` lists page layouts under `pages`, apart from `components`, so an agent starts a screen from one instead of inventing margins and widths. `loom component` lists them first, and its entries and those of `loom context --full` have a `level` (#66).
 - `loom init` writes five page recipes (page shell, page header, list, form, empty state), a button and a text field. The starter also gains a dark theme, a breakpoint, border and column widths, and a color for text on the primary color. Existing systems do not change (#66).
 - A new artboard has a style for desktop frames: `class="desktop"` in place of `class="phone"` makes a 1280×800 frame (#66).
@@ -29,6 +32,7 @@ All notable changes to loom. Format: [Keep a Changelog](https://keepachangelog.c
 - `loom check` lists core violations (colors, lengths, undefined `var()`, media conditions) in source order instead of the order the checker found them; YAML rule violations still come last (#13).
 
 ### Fixed
+- `loom diff --apply` no longer loses values that hold only under a class, another theme or a condition, such as `.sepia { --color-ink: brown }` or a rule in `@supports`. It wrote the last such value over the light one and dropped the rule. It now refuses and changes nothing, and a diff compares only page-wide values. It also draws the style guide before it writes, so a mistake in a recipe, a rule or an artifact no longer leaves a half-updated system (#7).
 - `loom rename` on a token also renames it in the system's recipes and their `canvas`. The recipes kept the old name and failed `loom check` (#66).
 - `loom rename` on a token rejects a new name that is not a token name, such as `--bad name`, and changes nothing when one of the files cannot be written (#66).
 - `loom init` refuses a system folder that exists without a `loom.yaml` instead of overwriting the files in it. When it fails, it removes the folder it created, so it can be run again (#66).

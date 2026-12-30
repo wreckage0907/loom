@@ -2,6 +2,7 @@
 //! style-guide rendering, and small serialization utilities.
 
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use chrono::Utc;
@@ -55,6 +56,40 @@ pub(crate) fn read_text(path: &Path, what: &str) -> Result<String> {
             )
         }
     })
+}
+
+pub(crate) fn read_stdin() -> Result<String> {
+    let mut text = String::new();
+    std::io::stdin().read_to_string(&mut text).map_err(|err| {
+        LoomError::io(
+            "failed to read the source from stdin",
+            "Pipe UTF-8 text into the command, or pass a file path.",
+            err,
+        )
+    })?;
+    Ok(text)
+}
+
+/// Create a system's folder. One that is already there may hold somebody's
+/// recipes, so it is never written to.
+pub(crate) fn claim_dir(dir: &Path, command: &str) -> Result<()> {
+    fs::create_dir(dir).map_err(|err| {
+        if err.kind() != std::io::ErrorKind::AlreadyExists {
+            return create_failed(dir, err);
+        }
+        LoomError::usage(
+            format!("`{}` already exists but has no loom.yaml", dir.display()),
+            format!("Move or delete that folder, then run `{command}` again."),
+        )
+    })
+}
+
+pub(crate) fn create_failed(path: &Path, err: std::io::Error) -> LoomError {
+    LoomError::io(
+        format!("failed to create `{}`", path.display()),
+        format!("Check permissions on `{}` and retry.", path.display()),
+        err,
+    )
 }
 
 pub(crate) fn read_optional(path: &Path, what: &str) -> Result<Option<String>> {
@@ -296,13 +331,29 @@ pub(crate) fn write_style_guide(
     cfg: &SystemConfig,
     global: &GlobalConfig,
 ) -> Result<StyleGuideWritten> {
-    let (tokens_css, token_doc) = load_tokens(store, slug)?;
+    let tokens_css = read_tokens_css(store, slug)?;
+    let (html, check_pass) = style_guide_html(store, slug, cfg, global, &tokens_css)?;
+    let path = store.style_guide_path(slug);
+    store::atomic_write(&path, html.as_bytes())?;
+    Ok(StyleGuideWritten { path, check_pass })
+}
+
+/// The style guide for these tokens, which need not be in the store yet, and
+/// whether everything in it passes.
+pub(crate) fn style_guide_html(
+    store: &LoomStore,
+    slug: &str,
+    cfg: &SystemConfig,
+    global: &GlobalConfig,
+    tokens_css: &str,
+) -> Result<(String, bool)> {
+    let token_doc = parse_tokens_css(tokens_css);
     let merged = merge_for_system(global, cfg)?;
     let (do_rules, dont_rules) = rule_displays(&merged);
     let font_weights = font_weights_for(&token_doc);
     let provenance = provenance_text(cfg);
     let opts = check_options_for(cfg, global, &merged);
-    let artifacts_pass = all_artifacts_pass(store, slug, &tokens_css, &opts)?;
+    let artifacts_pass = all_artifacts_pass(store, slug, tokens_css, &opts)?;
     let components = store.load_components(slug)?;
 
     let build = |pass: Option<bool>| {
@@ -311,7 +362,7 @@ pub(crate) fn write_style_guide(
             name: &cfg.name,
             description: cfg.description.as_deref(),
             provenance: &provenance,
-            tokens_css: &tokens_css,
+            tokens_css,
             token_doc: &token_doc,
             check_pass: pass,
             do_rules: &do_rules,
@@ -338,21 +389,18 @@ pub(crate) fn write_style_guide(
     let recipes_pass = components.as_ref().is_none_or(|set| {
         set.components
             .iter()
-            .all(|component| check_component(component, &tokens_css, &opts).ok)
+            .all(|component| check_component(component, tokens_css, &opts).ok)
     });
 
     let initial = build(Some(artifacts_pass && recipes_pass));
-    let verification = check_artifact(&initial, &tokens_css, &page_opts);
+    let verification = check_artifact(&initial, tokens_css, &page_opts);
     let check_pass = artifacts_pass && recipes_pass && verification.ok;
     let html = if verification.ok {
         initial
     } else {
         build(Some(false))
     };
-
-    let path = store.style_guide_path(slug);
-    store::atomic_write(&path, html.as_bytes())?;
-    Ok(StyleGuideWritten { path, check_pass })
+    Ok((html, check_pass))
 }
 
 pub(crate) fn write_tokens_files(

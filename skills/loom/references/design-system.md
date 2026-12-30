@@ -12,10 +12,13 @@ Choose the source by what the user has:
 |---|---|---|
 | The product's code | `loom extract <path> --slug <slug>` | Token names, exact values, component ownership, intent written in the repo |
 | A live site | `loom extract <url> --slug <slug>`, plus `--dark` for the dark scheme | Rendered values and patterns. Never internal names or intent |
+| A DESIGN.md | `loom import <path> --slug <slug>`, or `curl -fsSL <raw-url> \| loom import -` | Its YAML tokens, themes, and Do's and Don'ts |
 | A token file or an older system | `loom import <path> --slug <slug>` | Whatever the file holds |
 | Nothing yet | `loom init <slug>` | A clean starter to shape by hand |
 
 No `agent-browser`, or you have your own browser tool (Playwright, a browser MCP)? Run the script from `loom extract --print-harvester` in the page and pipe the JSON it returns to `loom extract --from-harvest - --slug <slug>`. For the dark scheme, emulate `prefers-color-scheme: dark` before running it and add `--dark`. The exit-4 error from `loom extract <url>` says the same.
+
+After a DESIGN.md import, finish what the file could not say. Read `notes` in the `--json` output for the values that were left out. Build a recipe for each name in `components` from its entry in `~/.loom/systems/<slug>/DESIGN.imported.md`, whose prose also has layout and elevation guidance that is not in `loom context`. The rules come in as guidance: add `enforce` to one only when it can be checked and the human agrees. A file with only prose is refused; run `loom init <slug>` and write `tokens.css` from what it says.
 
 Code beats a URL whenever both exist. A URL can confirm what renders, but it cannot replace the source. For code formats loom does not parse, follow `extraction.md` and write `tokens.css` yourself.
 
