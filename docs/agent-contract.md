@@ -65,4 +65,4 @@ Check reports include `ok`, `mode`, `violations` (`rule`, `line`, `prop`, `value
 
 An unknown group exits `3` and an empty one exits `2`. The `fix` lists the groups the system has. Both views read `tokens.css`, so they are right after a hand edit, even when `tokens.json` is stale or missing.
 
-`loom context --full --json` returns everything at once: `tokens.json`, `tokens.css`, settings, recipe details and artifacts. It passes 300 KB for a large system, so use it in a script, not to brief an agent. Up to version 0.1.1 this was the default.
+`loom context --full --json` returns everything at once: current token values, `tokens.css`, settings, recipe details and artifacts. `tokens.lightMap` and `tokens.darkMap` come from the current page-wide CSS, even when the on-disk index is out of date. For values specific to a selector or condition, use the grouped view or read `tokensCss`. Harvest category arrays keep observations only for unchanged values in the same theme; a hand edit has no measured frequency. It passes 300 KB for a large system, so use it in a script, not to brief an agent. Up to version 0.1.1 this was the default.

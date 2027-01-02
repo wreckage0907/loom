@@ -32,6 +32,7 @@ All notable changes to loom. Format: [Keep a Changelog](https://keepachangelog.c
 - `loom check` lists core violations (colors, lengths, undefined `var()`, media conditions) in source order instead of the order the checker found them; YAML rule violations still come last (#13).
 
 ### Fixed
+- `loom context --full --json` reads edited token values from CSS without overwriting harvest observations or a hand-edited file (#72).
 - `loom diff --apply` no longer loses values that hold only under a class, another theme or a condition, such as `.sepia { --color-ink: brown }` or a rule in `@supports`. It wrote the last such value over the light one and dropped the rule. It now refuses and changes nothing, and a diff compares only page-wide values. It also draws the style guide before it writes, so a mistake in a recipe, a rule or an artifact no longer leaves a half-updated system (#7).
 - `loom rename` on a token also renames it in the system's recipes and their `canvas`. The recipes kept the old name and failed `loom check` (#66).
 - `loom rename` on a token rejects a new name that is not a token name, such as `--bad name`, and changes nothing when one of the files cannot be written (#66).

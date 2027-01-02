@@ -438,6 +438,10 @@ proptest! {
         let doc = parse_tokens_css(&css);
         let declared: BTreeSet<&str> = doc.all_tokens().map(|t| t.name.as_str()).collect();
         let index = TokenIndex::new(&css);
+        let full = index.context_tokens(None);
+        let [light, dark] = index.themes();
+        prop_assert_eq!(&full["lightMap"], &serde_json::json!(light));
+        prop_assert_eq!(&full["darkMap"], &serde_json::json!(dark));
         let groups = index.groups();
         let ids: BTreeSet<&str> = groups.iter().map(|group| group.id.as_str()).collect();
         prop_assert_eq!(ids.len(), groups.len(), "an id names one group");

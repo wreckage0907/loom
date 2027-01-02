@@ -7,10 +7,13 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use serde::{Serialize, Serializer};
+use serde_json::{json, Value};
 
 use super::styleguide::palette::{family, is_color};
 use super::styleguide::scales::{classify, resolved, Kind};
-use super::tokens::{walk_tokens_css, CssToken, TokenDocument, TokenStep, TokenTheme};
+use super::tokens::{
+    token_doc_to_json, walk_tokens_css, CssToken, TokenDocument, TokenStep, TokenTheme,
+};
 
 /// The color roles that lead the index, as the guide names them.
 const COLOR_ROLES: [&str; 7] = [
@@ -163,16 +166,69 @@ impl TokenIndex {
     /// The page-wide values in the light theme, and those that the dark theme
     /// declares or that differ in it.
     pub fn themes(&self) -> [BTreeMap<String, String>; 2] {
-        let values = |tokens: Vec<&Declared>| {
-            let tokens = tokens.into_iter().flatten();
-            tokens
-                .map(|(name, token)| (name.clone(), token.value.clone()))
+        self.page_rules().map(|rules| {
+            rules
+                .into_iter()
+                .map(|(name, token)| (name.to_owned(), token.value.clone()))
+                .collect()
+        })
+    }
+
+    fn page_rules(&self) -> [BTreeMap<&str, &CssToken>; 2] {
+        let [light, mut dark] = [&self.light, &self.dark].map(|specific| {
+            self.any
+                .iter()
+                .chain(specific)
+                .map(|(name, token)| (name.as_str(), token))
                 .collect::<BTreeMap<_, _>>()
-        };
-        let light = values(vec![&self.any, &self.light]);
-        let mut dark = values(vec![&self.any, &self.dark]);
-        dark.retain(|name, _| self.dark.contains_key(name) || self.light.contains_key(name));
+        });
+        dark.retain(|name, _| self.dark.contains_key(*name) || self.light.contains_key(*name));
         [light, dark]
+    }
+
+    /// The current page-wide declarations, in first-name-occurrence order, with CSS notes.
+    /// Scoped values remain in the original CSS and the grouped context.
+    fn page_document(&self) -> TokenDocument {
+        let [light, dark] = self.page_rules();
+        let ordered = |mut rules: BTreeMap<&str, &CssToken>, theme| {
+            let (first, rest) = match theme {
+                TokenTheme::Light => (&self.doc.light, &self.doc.dark),
+                TokenTheme::Dark => (&self.doc.dark, &self.doc.light),
+            };
+            first
+                .iter()
+                .chain(rest)
+                .filter_map(|decl| {
+                    rules.remove(decl.name.as_str()).map(|token| CssToken {
+                        theme,
+                        ..token.clone()
+                    })
+                })
+                .collect()
+        };
+        TokenDocument {
+            light: ordered(light, TokenTheme::Light),
+            dark: ordered(dark, TokenTheme::Dark),
+            header_comment: self.doc.header_comment.clone(),
+        }
+    }
+
+    /// Full context reads values from CSS. A harvest also records observations:
+    /// a count describes that particular name and value, not its replacement.
+    pub fn context_tokens(&self, mirror: Option<Value>) -> Value {
+        let doc = self.page_document();
+        let Some(mut harvest) =
+            mirror.filter(|value| value["colors"].is_array() && value["meta"].is_object())
+        else {
+            return token_doc_to_json(&doc);
+        };
+        retain_observed(&mut harvest, &self.any, &self.light);
+        if let Some(theme) = harvest.get_mut("dark") {
+            retain_observed(theme, &self.any, &self.dark);
+        }
+        harvest["lightMap"] = json!(doc.light_map());
+        harvest["darkMap"] = json!(doc.dark_map());
+        harvest
     }
 
     /// What a file with only a light and a dark theme cannot say: the rules that
@@ -307,6 +363,31 @@ impl TokenIndex {
             }
         }
         values
+    }
+}
+
+fn retain_observed(section: &mut Value, base: &Declared, overrides: &Declared) {
+    for group in [
+        "colors",
+        "accents",
+        "neutrals",
+        "fonts",
+        "fontSizes",
+        "fontWeights",
+        "radii",
+        "spacing",
+        "shadows",
+        "motions",
+        "structural",
+    ] {
+        if let Some(rows) = section.get_mut(group).and_then(Value::as_array_mut) {
+            rows.retain(|row| {
+                row["name"]
+                    .as_str()
+                    .and_then(|name| overrides.get(name).or_else(|| base.get(name)))
+                    .is_some_and(|token| row["value"].as_str() == Some(token.value.as_str()))
+            });
+        }
     }
 }
 
@@ -600,6 +681,25 @@ mod tests {
         ] {
             assert_eq!(shown(css), expected, "{css}");
         }
+    }
+
+    #[test]
+    fn harvested_dark_counts_stay_with_their_theme_and_original_value() {
+        let index = TokenIndex::new(":root { --ink: red } .dark { --ink: blue }");
+        let entry = json!({"name":"--ink","value":"red","uses":4});
+        let meta = json!({"elements":10});
+        let snapshot = json!({
+            "meta": meta, "colors":[entry], "dark":{"meta":meta, "colors":[entry]}
+        });
+        let full = index.context_tokens(Some(snapshot.clone()));
+        assert_eq!(full["colors"], json!([entry]));
+        assert_eq!(full["dark"]["colors"], json!([]));
+        assert_eq!(full["dark"]["meta"], meta);
+        assert_eq!(full["darkMap"]["--ink"], "blue");
+
+        let inherited = TokenIndex::new(":root { --ink: red }").context_tokens(Some(snapshot));
+        assert_eq!(inherited["darkMap"], json!({}));
+        assert_eq!(inherited["dark"]["colors"], json!([entry]));
     }
 
     #[test]
