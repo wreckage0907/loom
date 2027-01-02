@@ -400,6 +400,97 @@ fn context_tokens_returns_each_value_once_from_the_current_css() {
 }
 
 #[test]
+fn context_full_reads_edits_before_and_after_regenerating_the_guide() {
+    let ws = Workspace::new();
+    ws.init_tokens_only("demo");
+    let dir = ws.system_dir("demo");
+    let index = dir.join("tokens.json");
+    let stale = fs::read(&index).unwrap();
+    let css = ":root { --space-1: 17px; --space-hand: 3px; } .dark { --space-1: 19px; }
+               .card { --space-1: 21px; }";
+    fs::write(dir.join("tokens.css"), css).unwrap();
+
+    for mirror in [
+        Some(stale.as_slice()),
+        None,
+        Some(b"bad json".as_slice()),
+        Some(b"[]".as_slice()),
+    ] {
+        if let Some(bytes) = mirror {
+            fs::write(&index, bytes).unwrap();
+        } else {
+            fs::remove_file(&index).unwrap();
+        }
+        for regenerate in [false, true] {
+            if regenerate {
+                ws.run(&["open", "demo", "--regenerate", "--no-open"])
+                    .assert()
+                    .success();
+            }
+            let short = ws.success_json(&["context", "demo", "--json"]);
+            let group = &ws.success_json(&["context", "demo", "--tokens", "spacing", "--json"])
+                ["groups"][0];
+            let full = ws.success_json(&["context", "demo", "--full", "--json"]);
+            assert_eq!(short["tokens"]["count"], 2);
+            assert_eq!(
+                group["light"],
+                serde_json::json!({"--space-1":"17px","--space-hand":"3px"})
+            );
+            assert_eq!(group["dark"], serde_json::json!({"--space-1":"19px"}));
+            assert_eq!(group["scoped"][0]["values"]["--space-1"], "21px");
+            assert_eq!(full["tokens"]["lightMap"], group["light"]);
+            assert_eq!(full["tokens"]["darkMap"], group["dark"]);
+            assert_eq!(full["tokens"]["count"], 3);
+            assert_eq!(full["tokensCss"], css);
+            assert_eq!(fs::read(&index).ok().as_deref(), mirror);
+            assert_eq!(read(dir.join("tokens.css")), css);
+        }
+    }
+}
+
+#[test]
+fn context_full_keeps_observations_only_for_the_values_actually_harvested() {
+    let ws = Workspace::new();
+    let harvest = fixture("harvest.sample.json");
+    let harvest = harvest.to_str().unwrap();
+    ws.success_json(&[
+        "extract",
+        harvest,
+        "--from-harvest",
+        harvest,
+        "--slug",
+        "demo",
+        "--json",
+    ]);
+    let dir = ws.system_dir("demo");
+    let path = dir.join("tokens.json");
+    let original = fs::read(&path).unwrap();
+    let mirror = parse_json(&original);
+    let keep = &mirror["fonts"][0];
+    let changed = &mirror["fonts"][1];
+    let name = |entry: &Value| entry["name"].as_str().unwrap().to_owned();
+    fs::write(
+        dir.join("tokens.css"),
+        format!(
+            ":root {{ {}: {}; {}: serif; --new: 7px; }} .dark {{ --new: 9px }}",
+            name(keep),
+            keep["value"].as_str().unwrap(),
+            name(changed)
+        ),
+    )
+    .unwrap();
+    let full = ws.success_json(&["context", "demo", "--full", "--json"]);
+    let tokens = &full["tokens"];
+    assert_eq!(tokens["fonts"], serde_json::json!([keep]));
+    assert_eq!(tokens["meta"], mirror["meta"]);
+    assert_eq!(tokens["colors"], serde_json::json!([]));
+    assert_eq!(tokens["lightMap"][name(changed)], "serif");
+    assert_eq!(tokens["lightMap"]["--new"], "7px");
+    assert_eq!(tokens["darkMap"]["--new"], "9px");
+    assert_eq!(fs::read(path).unwrap(), original);
+}
+
+#[test]
 fn context_full_keeps_the_earlier_payload() {
     let ws = Workspace::new();
     demo_with_button(&ws);

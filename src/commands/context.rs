@@ -9,7 +9,6 @@ use crate::config::{merge_for_system, SystemConfig};
 use crate::core::components::{first_sentence, ComponentSet, Level};
 use crate::core::styleguide::RuleDisplay;
 use crate::core::token_index::{compact, GroupValues, TokenGroup, TokenIndex};
-use crate::core::tokens::token_doc_to_json;
 use crate::error::{LoomError, Result};
 use crate::output;
 use crate::store::LoomStore;
@@ -302,14 +301,8 @@ fn known_groups(store: &LoomStore, slug: &str, groups: &[TokenGroup<'_>]) -> Str
 
 fn full(store: &LoomStore, slug: &str, cfg: &SystemConfig, json: bool) -> Result<()> {
     let global = store.load_global_config()?;
-    let (tokens_css, token_doc) = common::load_tokens(store, slug)?;
+    let tokens_css = common::read_tokens_css(store, slug)?;
     let merged = merge_for_system(&global, cfg)?;
-
-    let tokens_json = match common::read_optional(&store.tokens_json_path(slug), "tokens.json")? {
-        Some(text) => serde_json::from_str::<serde_json::Value>(&text)
-            .unwrap_or_else(|_| token_doc_to_json(&token_doc)),
-        None => token_doc_to_json(&token_doc),
-    };
 
     let artifacts: Vec<serde_json::Value> = common::artifact_files(store, slug)
         .into_iter()
@@ -345,6 +338,9 @@ fn full(store: &LoomStore, slug: &str, cfg: &SystemConfig, json: bool) -> Result
     let bound_dirs = common::bound_dirs(&global, slug);
 
     if json {
+        let mirror = common::read_optional(&store.tokens_json_path(slug), "tokens.json")?
+            .and_then(|text| serde_json::from_str(&text).ok());
+        let tokens_json = TokenIndex::new(&tokens_css).context_tokens(mirror);
         let payload = json!({
             "slug": slug,
             "name": cfg.name,
@@ -379,6 +375,7 @@ fn full(store: &LoomStore, slug: &str, cfg: &SystemConfig, json: bool) -> Result
         check_mode.as_str(),
         root_em_px
     );
+    let token_doc = crate::core::tokens::parse_tokens_css(&tokens_css);
     println!(
         "tokens: {} light · {} dark",
         token_doc.light.len(),

@@ -27,6 +27,12 @@
 
 System resolution: `--system <slug>` → `LOOM_SYSTEM` env → longest-prefix match of `$PWD` against `bindings` in `~/.loom/loom.yaml`. Set `LOOM_HOME` to move the whole store (used by tests and CI).
 
+## After editing tokens.css
+
+`tokens.css` is the source of truth. Loom writes the on-disk `tokens.json` mirror when it creates, extracts or imports a system. A web harvest can include categories, frequencies and source metadata that CSS alone cannot reproduce. Editing CSS does not update this snapshot.
+
+Run `loom open <slug> --regenerate --no-open` to refresh the guide without touching either token file. To get a current machine-readable index, run `loom context <slug> --full --json` and read its `tokens` field. Save that output to a separate file if needed; do not redirect it into `tokens.json`. Reading context never recreates a missing mirror or overwrites harvest data.
+
 ## Artifact sidecar
 
 `loom new` writes the sidecar. Unknown keys are rejected.
